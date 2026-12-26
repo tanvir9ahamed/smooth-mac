@@ -94,6 +94,31 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+/// Typing `rdp`, or a part of a name, brings the computers of Remote Desktop: pinned ones first, then recent ones.
+fn remotes(st: &State, q: &str, v: &mut Vec<Hit>) {
+    let q = q.to_lowercase();
+    if q.chars().count() < 2 {
+        return;
+    }
+    let asked = ["rdp", "mstsc", "remote desktop connection"].iter().any(|n| n.starts_with(&q));
+    if asked {
+        // Windows calls it by a longer name, which `rdp` is not a part of.
+        let app = st.apps.iter().find(|a| a.target.to_lowercase().ends_with("mstsc.exe") || a.name.eq_ignore_ascii_case("Remote Desktop Connection"));
+        v.retain(|h| !matches!((&h.act, app), (Act::Launch(id), Some(a)) if *id == a.id));
+        v.push(match app {
+            Some(a) => app_hit(st, &a.id, 930),
+            None => hit("Remote Desktop", "", IconRef::Glyph(g::SCREEN), tr("App"), Act::Url("mstsc.exe".into()), 930),
+        });
+    }
+    let found = st.remotes.iter().filter(|r| asked || r.name().to_lowercase().contains(&q)).take(6);
+    for (i, r) in found.enumerate() {
+        let Some(args) = r.args() else { continue };
+        let mut h = hit(r.name(), if r.pinned { "Remote Desktop, pinned" } else { "Remote Desktop, recent" }, IconRef::Glyph(g::SCREEN), "Connect", Act::Remote(args), 920 - i as i32);
+        h.more = vec![(g::COPY, tr("Copy"), Act::Copy(r.to.clone()))];
+        v.push(h);
+    }
+}
+
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
@@ -119,6 +144,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
+    remotes(st, q, &mut v);
     let commands: [(&'static str, char, Act); 13] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
@@ -199,6 +225,17 @@ mod tests {
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
+    }
+    #[test]
+    fn remote_computers_are_suggested() {
+        let mut st = state();
+        let one = |to: &str, pinned| smooth_core::remote::Remote { to: to.into(), pinned };
+        st.remotes = vec![one("192.0.2.1", true), one("office.example", true), one("192.0.2.9", false)];
+        let names = |q: &str| results(&st, q).iter().take(4).map(|h| h.title.clone()).collect::<Vec<_>>();
+        assert_eq!(names("rdp"), ["Remote Desktop", "192.0.2.1", "office.example", "192.0.2.9"]);
+        assert_eq!(names("Remote d")[1], "192.0.2.1");
+        assert_eq!(names("office")[0], "office.example");
+        assert!(!names("notep").contains(&"192.0.2.1".to_string()));
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

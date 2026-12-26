@@ -46,6 +46,12 @@ pub fn turn(was: f32, is: f32) -> Option<Turn> {
     }
 }
 
+/// The last multiple of `step` per cent that was passed on the way up.
+pub fn passed(was: f32, is: f32, step: u32) -> Option<u32> {
+    let n = |v: f32| (v.clamp(0.0, 100.0) as u32).checked_div(step).unwrap_or(0);
+    (n(is) > n(was)).then(|| n(is) * step)
+}
+
 impl Window {
     /// The window as of `now`: after its reset nothing is used.
     pub fn current(&self, now: i64) -> Window {
@@ -303,6 +309,12 @@ mod tests {
     use super::*;
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { label: String::new(), used, resets_at, length }
+    }
+    #[test]
+    fn every_quarter_is_told_once() {
+        let steps = |v: &[f32]| v.windows(2).map(|p| passed(p[0], p[1], 25)).collect::<Vec<_>>();
+        assert_eq!(steps(&[0.0, 24.9, 25.0, 26.0, 80.0, 100.0, 0.0, 10.0]), [None, Some(25), None, Some(75), Some(100), None, None]);
+        assert_eq!(passed(0.0, 100.0, 0), None);
     }
     #[test]
     fn reads_claude() {

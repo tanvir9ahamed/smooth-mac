@@ -41,10 +41,12 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    /// Clear glass that bends what is behind it at its edges.
+    pub liquid: bool,
 }
 
 impl GlassStyle {
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
+    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, liquid: bool) -> Result<GlassStyle> {
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
@@ -55,7 +57,7 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, liquid })
     }
 }
 
@@ -91,6 +93,11 @@ pub struct Glass {
     pub root: ContainerVisual,
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
+    /// Seen around the backdrop when the glass is liquid: the wallpaper once more, larger.
+    lens: SpriteVisual,
+    /// The part of the shape inside the bent edge.
+    inner: CompositionGeometricClip,
+    bevel: CompositionSpriteShape,
     tint: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
@@ -139,6 +146,18 @@ impl Glass {
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
         let (backdrop, tint) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
+        let lens = c.CreateSpriteVisual()?;
+        lens.SetIsVisible(false)?;
+        body.Children()?.InsertAtTop(&lens)?;
+        props.InsertScalar(h!("e"), 0.0)?;
+        let within = |e: &HSTRING| -> Result<CompositionRoundedRectangleGeometry> {
+            let q = c.CreateRoundedRectangleGeometry()?;
+            q.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector2(g.px - g.w * g.ax + {e}, g.py - g.h * g.ay + {e})")))?)?;
+            q.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(Max(g.w - 2 * {e}, 0), Max(g.h - 2 * {e}, 0))")))?)?;
+            q.StartAnimation(h!("CornerRadius"), &expr(&HSTRING::from(format!("Vector2(Max(Min(g.r, g.h / 2) - {e}, 0), Max(Min(g.r, g.h / 2) - {e}, 0))")))?)?;
+            Ok(q)
+        };
+        let inner = c.CreateGeometricClipWithGeometry(&within(h!("g.e"))?)?;
         for v in [&backdrop, &tint] {
             v.StartAnimation(h!("Offset"), &pos3)?;
             v.StartAnimation(h!("Size"), &size)?;
@@ -157,6 +176,8 @@ impl Glass {
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
+        let bevel = c.CreateSpriteShapeWithGeometry(&within(h!("(g.e * 0.5)"))?)?;
+        rim.Shapes()?.Append(&bevel)?;
 
         let kids = root.Children()?;
         kids.InsertAtTop(&shadow)?;
@@ -169,6 +190,9 @@ impl Glass {
             root,
             props,
             backdrop,
+            lens,
+            inner,
+            bevel,
             tint,
             shadow,
             rim,
@@ -240,19 +264,50 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
-        let tint = c.CreateLinearGradientBrush()?;
-        tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
-        self.tint.SetBrush(&tint)?;
-
-        let rim = c.CreateLinearGradientBrush()?;
-        rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
+        let gradient = |to: Vector2, stops: &[(f32, Color)]| -> Result<CompositionLinearGradientBrush> {
+            let g = c.CreateLinearGradientBrush()?;
+            g.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            g.SetEndPoint(to)?;
+            for s in stops {
+                g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(s.0, ui_color(s.1))?)?;
+            }
+            Ok(g)
+        };
+        let down = Vector2 { X: 0.0, Y: 1.0 };
+        let bent = match &s.backdrop {
+            Backdrop::Wallpaper(b) if s.liquid => Some(b),
+            _ => None,
+        };
+        let edge = if s.liquid { s.shadow_reach * 0.16 } else { 0.0 };
+        self.props.InsertScalar(h!("e"), edge)?;
+        self.lens.SetIsVisible(bent.is_some())?;
+        if let Some(b) = bent {
+            self.lens.SetBrush(b)?;
+            self.lens.SetSize(self.rim.Size()?)?;
+            self.lens.SetScale(Vector3 { X: 0.86, Y: 0.55, Z: 1.0 })?;
+            self.lens.StartAnimation(h!("CenterPoint"), &expr(h!("Vector3(g.px - g.w * g.ax + g.w / 2, g.py - g.h * g.ay + g.h / 2, 0)"))?)?;
+            self.backdrop.SetClip(&self.inner)?;
+        } else {
+            self.backdrop.SetClip(None)?;
+        }
+        if s.liquid {
+            let light = if p.dark { 0.10 } else { 0.45 };
+            self.tint.SetBrush(&gradient(
+                down,
+                &[(0.0, p.tint.0.mix(Color::WHITE, light).alpha(p.tint.0.a)), (0.45, p.tint.0), (0.8, p.tint.1), (1.0, p.tint.1.mix(Color::WHITE, light * 0.6).alpha(p.tint.1.a))],
+            )?)?;
+            // Light falls on it from the upper left and leaves at the lower right.
+            let glow = |a: f32| Color::WHITE.alpha(a);
+            let across = Vector2 { X: 1.0, Y: 1.0 };
+            self.bevel.SetStrokeThickness(edge)?;
+            self.bevel.SetStrokeBrush(&gradient(across, &[(0.0, glow(0.20)), (0.35, glow(0.03)), (0.65, glow(0.02)), (1.0, glow(0.15))])?)?;
+            let line = |k: f32| p.rim.alpha(p.rim.a * k);
+            self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&gradient(across, &[(0.0, line(1.0)), (0.35, line(0.32)), (0.65, line(0.22)), (1.0, line(0.8))])?)?;
+        } else {
+            self.tint.SetBrush(&gradient(down, &[(0.0, p.tint.0), (1.0, p.tint.1)])?)?;
+            self.bevel.SetStrokeBrush(None)?;
+            self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&gradient(down, &[(0.0, p.rim), (1.0, p.rim.alpha(p.rim.a * 0.3))])?)?;
+        }
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
@@ -263,6 +318,7 @@ impl Glass {
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
+        self.lens.SetSize(s)?;
         self.content.Parent()?.cast::<Visual>()?.SetSize(s)
     }
 

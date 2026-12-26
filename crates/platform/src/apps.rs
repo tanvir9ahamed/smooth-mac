@@ -555,6 +555,14 @@ pub fn watch(post: Post<()>) {
     });
 }
 
+/// The computers typed into Remote Desktop, the last one first.
+pub fn recent_remotes() -> Vec<String> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    const KEY: &str = r"Software\Microsoft\Terminal Server Client";
+    let typed = (0..10).filter_map(|i| crate::util::reg_text(HKEY_CURRENT_USER, &format!("{KEY}\\Default"), &format!("MRU{i}")));
+    typed.chain(crate::util::reg_keys(HKEY_CURRENT_USER, &format!("{KEY}\\Servers"))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

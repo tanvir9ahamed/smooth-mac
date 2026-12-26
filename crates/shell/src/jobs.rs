@@ -66,6 +66,7 @@ pub enum Msg {
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
+    Remotes(Vec<smooth_core::remote::Remote>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -294,6 +295,18 @@ pub fn wallpapers(link: &Link) {
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
 }
 
+/// The computers Remote Desktop knows: from its jump list, and from the box one types them in.
+pub fn remotes(link: &Link) {
+    let link = link.clone();
+    thread("remotes", move || {
+        use smooth_core::remote;
+        let lists = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Recent\AutomaticDestinations"));
+        let known = |d: &PathBuf| std::fs::read(d.join("1bc392b8e104a00e.automaticDestinations-ms")).map(|b| remote::jump_list(&b)).unwrap_or_default();
+        let found = lists.as_ref().map(known).unwrap_or_default();
+        link.send(Msg::Remotes(remote::merge(found, os::apps::recent_remotes())));
+    });
+}
+
 static QUERY: AtomicU64 = AtomicU64::new(0);
 pub fn files(link: &Link, query: String) {
     let link = link.clone();
@@ -470,7 +483,10 @@ fn claude_app_file() -> Option<Dated> {
     const NAME: &str = "plan-usage-history.json";
     let dir = |v: &str| std::env::var_os(v).map(PathBuf::from);
     let editions = std::fs::read_dir(dir("LOCALAPPDATA")?.join("Claude-Data")).into_iter().flatten().flatten().map(|e| e.path());
-    let files = editions.chain(dir("APPDATA").map(|d| d.join("Claude"))).map(|d| d.join(NAME));
+    // Installed as a package, it is given folders of its own in place of the usual ones.
+    let packages = std::fs::read_dir(dir("LOCALAPPDATA")?.join("Packages")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().to_lowercase().contains("claude"));
+    let own = packages.flat_map(|e| [r"LocalCache\Roaming\Claude", r"LocalCache\Local\Claude"].map(|d| e.path().join(d)));
+    let files = editions.chain(own).chain(dir("APPDATA").map(|d| d.join("Claude"))).map(|d| d.join(NAME));
     files.filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).max_by_key(|f| f.0)
 }
 fn claude_app(f: Dated) -> Option<Plan> {
@@ -511,16 +527,17 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, clear: bool) {
     let link = link.clone();
+    let part = if clear { 4 } else { 8 };
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
         let accent = smooth_core::color::accent(&small.rgba());
         let blurred = screens
             .into_iter()
             .map(|(id, x, y, w, h)| {
-                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
+                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / part).max(1) as u32, (h / part).max(1) as u32);
+                p.blur(if clear { 3 } else { 9 });
                 (id, p)
             })
             .collect();

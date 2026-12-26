@@ -8,7 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Arrange, Bar, Island, Zone};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -138,7 +138,7 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && !self.st.cfg.mac.on && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && (*i != Island::Pill || self.st.cfg.bar.arrange == Arrange::Spread) && !self.st.cfg.mac.on && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -607,8 +607,23 @@ impl App {
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
+        // A third of the screen each.
+        let w = self.screens[n].ctx.w;
+        let zone = match () {
+            _ if x < w / 3.0 => Zone::Left,
+            _ if x > w / 1.5 => Zone::Right,
+            _ => Zone::Middle,
+        };
+        let bar = &self.st.cfg.bar;
+        let moved = bar.arrange == Arrange::Spread && bar.zone(i) != zone;
+        if moved || order != bar.order {
+            self.set(|c| {
+                if c.bar.arrange == Arrange::Spread {
+                    // By the old order, before it changes.
+                    c.bar.put(i, zone);
+                }
+                c.bar.order = order;
+            });
         }
     }
 

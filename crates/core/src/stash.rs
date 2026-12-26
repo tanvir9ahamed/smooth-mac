@@ -160,6 +160,12 @@ pub fn is_picture(path: &str) -> bool {
 pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     let p = program.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
     let p = p.strip_suffix(".exe").unwrap_or(&p);
+    const HELPERS: [&str; 7] = ["", "explorer", "csrss", "svchost", "dllhost", "shellexperiencehost", "applicationframehost"];
+    takes_shots(p) || HELPERS.contains(&p) && keys.is_some_and(|s| s <= 60)
+}
+/// Is this a program for screenshots? Its name, without `.exe`.
+pub fn takes_shots(name: &str) -> bool {
+    let p = name.to_ascii_lowercase();
     const TAKERS: [&str; 16] = [
         "snippingtool",
         "screenclippinghost",
@@ -178,8 +184,7 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
         "fscapture",
         "winsnap",
     ];
-    const HELPERS: [&str; 7] = ["", "explorer", "csrss", "svchost", "dllhost", "shellexperiencehost", "applicationframehost"];
-    TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p) && keys.is_some_and(|s| s <= 60)
+    TAKERS.iter().any(|t| p.starts_with(t))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

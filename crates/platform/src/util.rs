@@ -273,6 +273,21 @@ pub fn foreground(w: HWND) {
         } else {
             SwitchToThisWindow(w, true);
         }
+        let front = GetForegroundWindow();
+        if front == w || !IsWindow(Some(w)).as_bool() {
+            return;
+        }
+        // Refused without a word. Together with the thread that has the keyboard now, it is ours to give. Not with one
+        // that hangs, or we would hang as well.
+        let (us, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
+        if them != 0 && them != us && !IsHungAppWindow(front).as_bool() && AttachThreadInput(us, them, true).as_bool() {
+            let _ = BringWindowToTop(w);
+            let _ = SetForegroundWindow(w);
+            let _ = AttachThreadInput(us, them, false);
+        }
+        if GetForegroundWindow() != w {
+            SwitchToThisWindow(w, true);
+        }
     }
 }
 

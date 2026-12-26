@@ -320,6 +320,19 @@ fn rows(l: &mut List, p: Page) {
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            let to = |f: Finish| {
+                Rc::new(move |c: &mut Config| {
+                    c.look.finish = f;
+                    // Only a picture can be bent; what is behind the window comes blurred from Windows.
+                    c.look.glass = if f == Finish::Liquid { Glass::Wallpaper } else { Glass::Live };
+                }) as Change
+            };
+            let on = cfg.look.finish;
+            l.pick(
+                "Material",
+                "Liquid Glass is clear, bright at the edges, and bends the wallpaper",
+                &[("Frosted", on == Finish::Frosted, to(Finish::Frosted)), ("Liquid Glass", on == Finish::Liquid, to(Finish::Liquid))],
+            );
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
@@ -371,7 +384,11 @@ fn rows(l: &mut List, p: Page) {
             }
             if !mac {
                 l.section(tr("Islands"));
-                l.note(tr("Drag islands along the bar to arrange them."));
+                l.note("Drag islands along the bar to put them anywhere, or choose here. Drag the apps by the Start button.");
+                if cfg.bar.arrange == Arrange::Spread {
+                    places(l);
+                    l.section("Shown on the bar");
+                }
                 l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
                 for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                     let on = cfg.bar.order.contains(&i);
@@ -558,6 +575,7 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.add(Island::Ai) })));
             l.section(tr("Notifications"));
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
+            l.pick("Tell me every", "How much of a limit is used between two notifications", picks!(cfg.ai.steps, ai.steps; "Off" => 0, "10%" => 10, "25%" => 25, "50%" => 50));
         }
         Page::Feeds => {
             l.section(tr("Weather"));
@@ -774,6 +792,27 @@ fn system(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// Where each island is, and its place among its neighbours.
+fn places(l: &mut List) {
+    let bar = &l.ui.st.cfg.bar;
+    for i in bar.order.iter().copied() {
+        let z = bar.zone(i);
+        let step = |right: bool| Rc::new(move |c: &mut Config| c.bar.nudge(i, right)) as Change;
+        let to = |z: Zone| Rc::new(move |c: &mut Config| c.bar.put(i, z)) as Change;
+        l.pick(
+            island_name(i),
+            "",
+            &[
+                ("‹", false, step(false)),
+                ("Left", z == Zone::Left, to(Zone::Left)),
+                ("Middle", z == Zone::Middle, to(Zone::Middle)),
+                ("Right", z == Zone::Right, to(Zone::Right)),
+                ("›", false, step(true)),
+            ],
+        );
+    }
+}
 
 /// What the button in quick settings records the screen with.
 fn recorder(l: &mut List) {

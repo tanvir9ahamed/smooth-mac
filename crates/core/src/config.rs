@@ -21,6 +21,14 @@ choice!(
     Arrange { Spread, Together }
 );
 choice!(
+    /// `Liquid`: clear, with light in its edges, and bending what is behind.
+    Finish { Frosted, Liquid }
+);
+choice!(
+    /// Part of the screen an island is in.
+    Zone { Left, Middle, Right }
+);
+choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
     AppsOn { Everywhere, MainAndOwn, Own }
@@ -185,6 +193,7 @@ pub struct General {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
+    pub finish: Finish,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
@@ -207,6 +216,8 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub arrange: Arrange,
+    /// Where islands were put. The others are left of the middle if they come before the pill, and right of it after it.
+    pub zones: BTreeMap<Island, Zone>,
     pub order: Vec<Island>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
@@ -240,6 +251,31 @@ impl Bar {
             if !self.order.contains(&Island::Tray) {
                 self.add(Island::Tray);
             }
+        }
+    }
+    pub fn zone(&self, i: Island) -> Zone {
+        let at = |i: Island| self.order.iter().position(|o| *o == i);
+        self.zones.get(&i).copied().unwrap_or(match at(i).cmp(&at(Island::Pill)) {
+            _ if i == Island::Pill => Zone::Middle,
+            std::cmp::Ordering::Less => Zone::Left,
+            _ => Zone::Right,
+        })
+    }
+    /// Everything gets a place of its own, so that moving one island, or the pill, does not move others.
+    pub fn put(&mut self, i: Island, z: Zone) {
+        self.zones = self.order.iter().map(|o| (*o, self.zone(*o))).collect();
+        self.zones.insert(i, z);
+    }
+    /// One step along the bar, past the next one in the same part of the screen.
+    pub fn nudge(&mut self, i: Island, right: bool) {
+        let z = self.zone(i);
+        let same: Vec<usize> = (0..self.order.len()).filter(|k| self.zone(self.order[*k]) == z).collect();
+        let Some(at) = same.iter().position(|k| self.order[*k] == i) else { return };
+        let to = if right { at + 1 } else { at.wrapping_sub(1) };
+        if let Some(to) = same.get(to) {
+            // What is not said yet depends on the order.
+            self.put(i, z);
+            self.order.swap(same[at], *to);
         }
     }
     /// Next to the clock, which keeps its corner.
@@ -397,6 +433,8 @@ pub struct Ai {
     pub count: Count,
     pub detail: Detail,
     pub warn: bool,
+    /// Tell each time this many per cent more are used up; 0 for never.
+    pub steps: u32,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
 }
@@ -427,6 +465,7 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
+            finish: Finish::Frosted,
             tint: 0.62,
             accent: String::new(),
             glass_colour: String::new(),
@@ -446,6 +485,7 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             arrange: Arrange::Spread,
+            zones: BTreeMap::new(),
             order: vec![Apps, Ai, Pill, Disk, Memory, Cpu, Network, Status],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
@@ -511,7 +551,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, steps: 25, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -704,6 +744,22 @@ mod tests {
         assert_eq!(c.bar.order, [Apps, Ai, Pill, Disk, Memory, Cpu, Network, Tray, Status]);
         // What is moved afterwards stays where it was put.
         c.bar.order.swap(0, 8);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn islands_go_where_they_are_put() {
+        use Island::*;
+        let mut c = Config::default();
+        assert_eq!((c.bar.zone(Apps), c.bar.zone(Pill), c.bar.zone(Status)), (Zone::Left, Zone::Middle, Zone::Right));
+        c.bar.put(Pill, Zone::Right);
+        assert_eq!((c.bar.zone(Pill), c.bar.zone(Apps), c.bar.zone(Memory)), (Zone::Right, Zone::Left, Zone::Right));
+        c.bar.put(Cpu, Zone::Left);
+        c.bar.nudge(Cpu, false);
+        let left = |c: &Config| c.bar.order.iter().copied().filter(|i| c.bar.zone(*i) == Zone::Left).collect::<Vec<_>>();
+        assert_eq!(left(&c), [Apps, Cpu, Ai]);
+        c.bar.nudge(Apps, false);
+        assert_eq!(left(&c), [Apps, Cpu, Ai], "nothing before the first");
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 

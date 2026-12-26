@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Arrange, Edge, Island};
+use smooth_core::config::{Arrange, Edge, Island, Zone};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -54,7 +54,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         room
     });
     if spread {
-        placed = sides(items, ctx.w, grown.map(|(i, s)| (i, s.0)));
+        placed = sides(items, |i| st.cfg.bar.zone(i), ctx.w, grown.map(|(i, s)| (i, s.0)));
     } else if let Some((i, s)) = grown {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
@@ -82,9 +82,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
-/// What comes before the pill starts at the left edge, what comes after it ends at the right one, and the pill is in
-/// the middle as long as they leave it there. `grown`: an island that is as wide as its panel now.
-fn sides(mut items: Vec<Item<Island>>, w: f32, grown: Option<(Island, f32)>) -> Vec<Placed<Island>> {
+/// One group starts at the left edge, one ends at the right one, and one is in the middle as long as they leave it there. `grown`: an island that is as wide as its panel now.
+fn sides(mut items: Vec<Item<Island>>, zone: impl Fn(Island) -> Zone, w: f32, grown: Option<(Island, f32)>) -> Vec<Placed<Island>> {
     if let Some((i, wide)) = grown {
         items.iter_mut().filter(|x| x.kind == i).for_each(|x| x.w = wide);
         // Whatever finds no room next to a panel leaves: the widgets first, the pill last.
@@ -99,24 +98,20 @@ fn sides(mut items: Vec<Item<Island>>, w: f32, grown: Option<(Island, f32)>) -> 
             items.retain(|x| x.kind != out);
         }
     }
-    let mid = items.iter().position(|i| i.kind == Island::Pill).unwrap_or(items.len());
-    let mut placed: Vec<Placed<Island>> = vec![];
-    let mut x = MARGIN;
-    for i in &items[..mid] {
-        placed.push(Placed { kind: i.kind, x, w: i.w });
-        x += i.w + GAP;
+    let of = |z: Zone| items.iter().filter(|i| zone(i.kind) == z).map(|i| (i.kind, i.w)).collect::<Vec<_>>();
+    let wide = |v: &[(Island, f32)]| v.iter().map(|i| i.1 + GAP).sum::<f32>();
+    let (left, middle, right) = (of(Zone::Left), of(Zone::Middle), of(Zone::Right));
+    let end = (w - MARGIN).floor() - (wide(&right) - GAP).max(0.0).ceil();
+    let half = wide(&middle) - GAP;
+    let start = ((w - half) / 2.0).round().min(end - if right.is_empty() { 0.0 } else { GAP } - half).max(MARGIN + wide(&left));
+    let mut placed = vec![];
+    for (group, from) in [(left, MARGIN), (middle, start), (right, end)] {
+        let mut x = from;
+        for (kind, w) in group {
+            placed.push(Placed { kind, x, w });
+            x += w + GAP;
+        }
     }
-    let mut right = (w - MARGIN).floor();
-    let after = items.get(mid + 1..).unwrap_or_default();
-    let mut end: Vec<_> = vec![];
-    for i in after.iter().rev() {
-        end.push(Placed { kind: i.kind, x: (right - i.w).floor(), w: i.w });
-        right = (right - i.w).floor() - GAP;
-    }
-    if let Some(p) = items.get(mid) {
-        placed.push(Placed { kind: p.kind, x: ((w - p.w) / 2.0).round().min(right - p.w).max(x), w: p.w });
-    }
-    placed.extend(end.into_iter().rev());
     placed
 }
 
@@ -309,6 +304,14 @@ mod tests {
                 let pill = v.iter().find(|i| i.0 == Island::Pill).unwrap().1;
                 assert!((pill.cx() - w / 2.0).abs() <= 1.0);
                 assert!([Island::Memory, Island::Network].iter().all(|k| v.iter().any(|i| i.0 == *k && i.1.x > w / 2.0)));
+            }
+            // Whatever is put wherever, nothing overlaps or leaves the screen.
+            for (i, z) in [(Island::Pill, Zone::Right), (Island::Status, Zone::Left), (Island::Apps, Zone::Middle), (Island::Apps, Zone::Right)] {
+                let (mut ctx, mut st) = screen(w, 900.0);
+                st.cfg.bar.put(i, z);
+                let v = islands(&st, &sh, &mut ctx, None);
+                assert!(v.iter().any(|x| x.0 == i) && v[0].1.x >= MARGIN - 0.01 && v[v.len() - 1].1.right() <= w - MARGIN + 0.01);
+                assert!(v.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "{i:?} {z:?} on {w}: {v:?}");
             }
             for i in [Island::Apps, Island::Pill, Island::Status] {
                 let v = islands(&st, &sh, &mut ctx, Some((i, (640.0, 500.0))));

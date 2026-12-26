@@ -168,6 +168,16 @@ impl Palette {
         }
         p
     }
+    /// The same, for clear glass: less colour in it, more light in its edges.
+    pub fn liquid(mut self) -> Self {
+        let (top, bottom) = self.tint;
+        // Never so clear that text is lost over something bright.
+        let clear = |c: Color, least: f32| c.alpha((c.a * 0.78).max(least));
+        self.tint = (clear(top, 0.46), clear(bottom, 0.52));
+        self.rim = Color::WHITE.alpha(if self.dark { 0.55 } else { 0.95 });
+        self.card = self.card.alpha(self.card.a * 1.25);
+        self
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);

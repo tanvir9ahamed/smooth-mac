@@ -103,8 +103,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
     // The pill glows in the colours of the music.
     if let (Island::Pill, Pill::Media, true, Some(col)) = (i, st.pill(), st.cfg.look.album_colour, st.cover.as_ref().and_then(|c| c.2)) {
         let playing = st.track.as_ref().is_some_and(|t| t.playing);
-        let k = if playing { 1.0 } else { 0.4 };
-        ui.p.fill_gradient(ui.p.area(), h / 2.0, &[(0.0, col.alpha(0.40 * k)), (1.0, col.alpha(0.16 * k))], true);
+        // Thin enough for the title to stay readable, in whatever colour the cover has.
+        let k = if playing { 0.30 } else { 0.12 };
+        ui.p.fill(ui.p.area(), h / 2.0, col.alpha(k));
     }
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();

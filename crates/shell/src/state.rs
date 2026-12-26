@@ -250,6 +250,8 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    /// Connect to a computer: the arguments of Remote Desktop.
+    Remote(String),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -448,6 +450,7 @@ pub struct State {
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
+    pub remotes: Vec<smooth_core::remote::Remote>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
 
@@ -535,6 +538,7 @@ impl State {
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
+            remotes: vec![],
             recent: vec![],
             timer: None,
             tab: Tab::Stash,

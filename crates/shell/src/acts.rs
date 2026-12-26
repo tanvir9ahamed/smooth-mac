@@ -360,6 +360,13 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::Remote(args) => {
+                self.expect();
+                self.close(false);
+                util::thread("open", move || {
+                    util::run("mstsc.exe", &args, false);
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);

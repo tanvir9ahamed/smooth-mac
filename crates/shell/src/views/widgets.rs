@@ -269,6 +269,10 @@ const LIMIT: f32 = 44.0;
 const LINE: f32 = 20.0;
 /// The worst that is about to happen to an account.
 fn trouble(p: &Plan, now: i64) -> Option<String> {
+    if p.id == "claude" && now - p.seen > 3 * 3600 {
+        // Nothing here asks Anthropic: these are the numbers its programs leave on this PC.
+        return Some("May be out of date. Open Claude to refresh.".into());
+    }
     let soon = p.windows.iter().filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
     soon.min_by_key(|s| s.0).map(|(s, w)| format!("{}: {}", window_name(w), tr("at this pace runs out in {}").replace("{}", &span(s))))
 }

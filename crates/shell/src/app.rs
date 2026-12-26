@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, DiskShows, Edge, Finish, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -77,6 +77,8 @@ pub enum Tick {
     Clean,
     Save,
     Restyle,
+    /// While something is open: does it have the keyboard, and is somebody clicking elsewhere?
+    Watch,
     Display,
     Trim,
     /// The second click of a double click on a tray icon did not come.
@@ -200,6 +202,8 @@ pub struct App {
     pub covered: Vec<isize>,
     /// The colour the glass has from the music, if any.
     music_glass: Option<Color>,
+    /// How often `Tick::Watch` has looked at what is open.
+    watched: u32,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
@@ -311,6 +315,7 @@ impl App {
             tray_menu: None,
             covered: vec![],
             music_glass: None,
+            watched: 0,
             reached: vec![],
             revealed: None,
             game: false,
@@ -618,6 +623,7 @@ impl App {
             }
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
+            Tick::Watch => self.watch_panel(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1170,6 +1176,12 @@ impl App {
                 }
                 self.dirty |= topic::WALL;
             }
+            Msg::Remotes(v) => {
+                if st.remotes != v {
+                    st.remotes = v;
+                    self.refresh_search();
+                }
+            }
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
@@ -1218,6 +1230,9 @@ impl App {
                 Palette::coloured(dark, accent, cfg.look.tint, glass, cfg.look.colour_amount)
             }
         };
+        if cfg.look.finish == Finish::Liquid {
+            self.st.pal = self.st.pal.liquid();
+        }
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1238,7 +1253,7 @@ impl App {
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+        jobs::wallpaper(&self.link, main, v, self.st.cfg.look.finish == Finish::Liquid);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1722,6 +1737,10 @@ impl App {
             self.prepare(&what);
         }
         self.dirty |= topic::VIEW;
+        if fresh {
+            self.watched = 0;
+        }
+        self.after(Tick::Watch, 60);
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
         if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
@@ -1739,6 +1758,35 @@ impl App {
                 }
             }
         }
+    }
+    /// Windows may refuse the keyboard, and then does not say either when somebody clicks elsewhere. So look.
+    fn watch_panel(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
+        let Some((monitor, what)) = self.shown.panel.as_ref().or(self.shown.menu.as_ref()).map(|p| (p.monitor, p.what.clone())) else { return };
+        if self.run.hands_off || self.soft || what == What::Switcher {
+            return;
+        }
+        let clicked = util::pressed(VK_LBUTTON) | util::pressed(VK_RBUTTON);
+        let busy = self.tray_menu.is_some() || self.tray_click.is_some() || !matches!(self.grab, crate::input::Grab::None);
+        let (x, y) = util::cursor();
+        let on_us = self.screens.iter().any(|s| {
+            let (px, py) = s.desktop_point(x, y);
+            s.m.id == util::monitor_at(x, y) && s.hit(&self.st, px, py).is_some()
+        });
+        if clicked && !on_us && !busy && self.watched > 1 {
+            self.close_menu();
+            if !in_the_middle(&what) {
+                return self.close(false);
+            }
+        }
+        // Twice more, in case whoever had the keyboard took it back while we opened.
+        if !clicked && !busy && matches!(self.watched, 1 | 4) {
+            if let Some(h) = self.screen(monitor).map(|s| s.input).filter(|h| wins::foreground() != *h) {
+                win::focus(h);
+            }
+        }
+        self.watched = self.watched.saturating_add(1);
+        self.after(Tick::Watch, 60);
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
@@ -1758,6 +1806,7 @@ impl App {
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
+                jobs::remotes(&self.link);
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
                 }
@@ -1871,6 +1920,8 @@ impl App {
         self.focus = None;
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
+        self.watched = 0;
+        self.after(Tick::Watch, 60);
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 if wins::foreground() != h {
@@ -2037,14 +2088,25 @@ impl App {
     fn limits(&mut self) {
         let now = util::now();
         let seats = usage::seats(&self.st.cfg.ai, &self.st.accounts);
-        let mut news = vec![];
+        let (mut news, mut steps) = (vec![], vec![]);
         for (p, seat) in self.st.accounts.iter().zip(seats) {
             for w in &p.windows {
                 let is = w.current(now);
                 let was = self.used_up.insert((p.id.clone(), w.label.clone(), w.length), is.used);
-                if let Some(t) = was.and_then(|was| usage::turn(was, is.used)).filter(|_| seat != Seat::Hidden) {
+                let Some(was) = was.filter(|_| seat != Seat::Hidden) else { continue };
+                if let Some(t) = usage::turn(was, is.used) {
                     news.push((p.name.clone(), t, is));
+                } else if let Some(n) = usage::passed(was, is.used, self.st.cfg.ai.steps) {
+                    steps.push((p.name.clone(), n, is));
                 }
+            }
+        }
+        if !self.quiet() {
+            for (name, n, w) in steps {
+                let what = crate::views::widgets::window_name(&w);
+                let left = format!("{what}: {} left", crate::views::bar::percent((100.0 - w.used).max(0.0) / 100.0));
+                let body = if w.resets_at > now { format!("{left}, {}", tr("resets in {}").replace("{}", &smooth_core::i18n::span(w.resets_at - now))) } else { left };
+                self.say(&format!("{name}: {n}% used"), &body);
             }
         }
         if self.st.cfg.ai.warn && !self.quiet() {
@@ -2192,7 +2254,7 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if was.look.glass != now.look.glass {
+            if (was.look.glass, was.look.finish) != (now.look.glass, now.look.finish) {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
