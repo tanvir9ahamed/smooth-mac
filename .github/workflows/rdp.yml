@@ -1,0 +1,32 @@
+name: rdp
+on:
+  push:
+    branches: [rdp-probe]
+jobs:
+  rdp:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - shell: powershell
+        run: |
+          $d = "$env:APPDATA\Microsoft\Windows\Recent\AutomaticDestinations"
+          if (-not (Get-Process explorer -ea 0)) { Start-Process explorer; Start-Sleep 8 }
+          "before"; dir $d -ea 0 | ft Name,Length
+          foreach ($h in '192.0.2.1','192.0.2.2') { $p = Start-Process mstsc "/v:$h" -PassThru; Start-Sleep 14; (Get-Process mstsc -ea 0).MainWindowTitle; Stop-Process -Id $p.Id -Force -ea 0 }
+          "after"; dir $d -ea 0 | ft Name,Length
+          reg query "HKCU\Software\Microsoft\Terminal Server Client" /s
+          Add-Type @"
+          using System; using System.Runtime.InteropServices; using System.Text;
+          [ComImport, Guid("00021401-0000-0000-C000-000000000046")] public class SL {}
+          [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")] public interface ISL {
+            void GetPath(StringBuilder s,int c,IntPtr f,uint l); void GetIDList(out IntPtr p); void SetIDList(IntPtr p); void GetDescription(StringBuilder s,int c); void SetDescription([MarshalAs(UnmanagedType.LPWStr)]string s);
+            void GetWorkingDirectory(StringBuilder s,int c); void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)]string s); void GetArguments(StringBuilder s,int c); void SetArguments([MarshalAs(UnmanagedType.LPWStr)]string s);
+            void a(); void b(); void c(); void d(); void e(); void f(); void g(); void h(); void SetPath([MarshalAs(UnmanagedType.LPWStr)]string s); }
+          public static class R { [StructLayout(LayoutKind.Sequential)] struct I { public IntPtr l; public IntPtr id; } [DllImport("shell32.dll")] static extern void SHAddToRecentDocs(uint f, ref I p);
+            public static void Add(string app, string host) { var l=(ISL)new SL(); l.SetPath(@"C:\Windows\System32\mstsc.exe"); l.SetArguments("/v:\""+host+"\""); l.SetDescription(host); var i=new I{l=Marshal.GetComInterfaceForObject(l,typeof(ISL)), id=Marshal.StringToHGlobalUni(app)}; SHAddToRecentDocs(7, ref i); } }
+          "@
+          try { [R]::Add('Test.Rdp','192.0.2.10'); [R]::Add('Test.Rdp','192.0.2.11') } catch { "$_" }
+          Start-Sleep 3
+          "last"; dir $d -ea 0 | ft Name,Length
+          foreach ($f in dir $d -ea 0) { if ($f.Length -lt 40000) { $s=[Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)); "FILE $($f.Name)"; for($k=0;$k -lt $s.Length;$k+=3000){ "B64 "+$s.Substring($k,[Math]::Min(3000,$s.Length-$k)) } ; "ENDFILE" } }
+          exit 0
