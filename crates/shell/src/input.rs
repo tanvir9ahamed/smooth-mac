@@ -630,9 +630,14 @@ impl App {
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
-        if bar {
+        // Over a loudspeaker or its slider, too.
+        let loud = place.and_then(|p| self.screens[n].spot(slot, p)).is_some_and(|(s, _)| {
+            let to = |w: &What| *w == What::Quick(Quick::Sound);
+            matches!(&s.act, Act::Slide(Slide::Volume) | Act::Mute) || matches!(&s.act, Act::Open(w) | Act::Toggle(w) if to(w))
+        });
+        if bar || loud {
             // Fine wheels send many small steps.
             self.turned += delta;
             let steps = self.turned / 60;

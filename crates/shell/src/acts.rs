@@ -278,6 +278,11 @@ impl App {
                 }
                 self.dirty |= topic::NET;
             }
+            Act::Ethernet(name, on) => {
+                // Windows puts its question over everything, and a panel should not be in its way.
+                self.close(false);
+                let _ = self.to.net.send(net::Cmd::EthernetPower(name, on));
+            }
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
@@ -360,6 +365,15 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::Press(h, keys) => self.press_in(h, move || smooth_platform::keys::chord(keys)),
+            Act::Address(h, page) => self.press_in(h, move || {
+                smooth_platform::keys::chord("Ctrl+T");
+                std::thread::sleep(Duration::from_millis(350));
+                if smooth_platform::wins::foreground() == h {
+                    smooth_platform::keys::write(page);
+                    smooth_platform::keys::chord("Enter");
+                }
+            }),
             Act::Remote(args) => {
                 self.expect();
                 self.close(false);

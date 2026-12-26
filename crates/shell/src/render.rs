@@ -208,12 +208,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
+        "network" => What::Quick(Quick::Network),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-mark" => What::Menu(Menu::Mark),
         "menu-go" => What::Menu(Menu::Go),
         "menu-view" => What::Menu(Menu::View),
+        "menu-file" => What::Menu(Menu::Doc),
+        "menu-edit" => What::Menu(Menu::Edit),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -605,7 +608,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    st.provider = Some(smooth_core::feeds::Provider { address: "192.0.2.44".into(), name: "Example Net".into(), place: "Lisbon, PT".into() });
     st.net = os::net::Net {
+        ethernet: Some(os::net::Ethernet { name: "Ethernet".into(), on: true, linked: false }),
+        address: "192.168.1.23".into(),
         online: true,
         name: "Lighthouse".into(),
         wireless: true,

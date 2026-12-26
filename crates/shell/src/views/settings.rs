@@ -418,6 +418,7 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Home => {
+            tiles(l);
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
@@ -613,6 +614,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note("The network page in Control Centre asks ipinfo.io for your public address and provider, only when you open it.");
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -652,12 +654,17 @@ fn mac_rows(l: &mut List) {
     if cfg.bar.magnify {
         percent_slider(l, "How much", format!("{:.1}×", m.dock_zoom), (m.dock_zoom - 1.0) / (Mac::ZOOM_MAX - 1.0), Slide::DockZoom);
     }
-    l.pick("Hide the Dock and menu bar", "Touch the edge to show", picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always));
+    l.pick(
+        "Hide the Dock",
+        "Touch the edge to show it. Never: always in view",
+        picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
+    );
     l.pick(
         "Apps in the Dock",
         "With more than one screen",
         picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
     );
+    l.toggle("Always show the menu bar", "Off: it hides together with the Dock", m.keep_menu, |c| c.mac.keep_menu ^= true);
     l.toggle("Dots under open apps", "", m.dots, |c| c.mac.dots ^= true);
     l.toggle("Names while pointing", "", cfg.bar.labels, |c| c.bar.labels ^= true);
     l.toggle("Launchpad", "", m.launchpad, |c| c.mac.launchpad ^= true);
@@ -665,9 +672,10 @@ fn mac_rows(l: &mut List) {
     l.toggle("Downloads", "", m.downloads, |c| c.mac.downloads ^= true);
     l.toggle("Trash", "Opens the Recycle Bin", m.trash, |c| c.mac.trash ^= true);
     l.section("Menu bar");
-    l.toggle("Window, Go and View menus", "", m.menus, |c| c.mac.menus ^= true);
+    l.toggle("File, Edit, Window, Go and View menus", "", m.menus, |c| c.mac.menus ^= true);
     l.toggle("Weather", if cfg.weather.town.is_some() { "" } else { "Choose a town under Internet Accounts first" }, m.show_weather, |c| c.mac.show_weather ^= true);
     l.toggle("Processor and memory", "", m.show_load, |c| c.mac.show_load ^= true);
+    l.toggle("Network speed", "A click shows addresses and the provider", m.show_speed, |c| c.mac.show_speed ^= true);
     l.toggle("Now Playing", "", m.show_music, |c| c.mac.show_music ^= true);
     l.toggle("Pinned tray icons", "", m.show_tray, |c| c.mac.show_tray ^= true);
     l.button("Which tray icons", "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
@@ -793,6 +801,28 @@ fn system(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+/// What Control Centre holds.
+fn tiles(l: &mut List) {
+    let shown = &l.ui.st.cfg.home.tiles;
+    l.section("Control Centre");
+    for wide in [true, false] {
+        let off = Tile::ALL.iter().filter(|t| !shown.contains(t));
+        for t in shown.iter().chain(off).copied().filter(|t| t.wide() == wide) {
+            let on = shown.contains(&t);
+            let step = |right: bool| Rc::new(move |c: &mut Config| c.move_tile(t, right)) as Change;
+            let turn = |to: bool| {
+                Rc::new(move |c: &mut Config| {
+                    if c.home.tiles.contains(&t) != to {
+                        c.switch_tile(t);
+                    }
+                }) as Change
+            };
+            l.pick(super::quick::tile_name(t), "", &[("‹", false, step(false)), ("Shown", on, turn(true)), ("Hidden", !on, turn(false)), ("›", false, step(true))]);
+        }
+    }
+    l.button("Tray icons on the bar", "Apps in the background, such as Telegram", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+}
+
 /// Where each island is, and its place among its neighbours.
 fn places(l: &mut List) {
     let bar = &l.ui.st.cfg.bar;
@@ -836,29 +866,59 @@ fn displays(l: &mut List) {
     if st.displays.len() < 2 {
         return;
     }
-    l.section("Use Smooth on");
+    let mac = st.cfg.mac.on;
+    let own = if mac { "Mac" } else { "Smooth" };
+    l.section("What is on which display");
     let all: Rc<Vec<(String, bool)>> = Rc::new(st.displays.iter().map(|m| (m.name.clone(), m.primary)).collect());
     for (n, m) in st.displays.iter().enumerate() {
         let on = st.cfg.on_display(&m.name, m.primary);
-        let title = format!("Display {}{}", n + 1, if m.primary { " (main)" } else { "" });
-        let sub = format!(
-            "{} × {} · {}",
-            m.w,
-            m.h,
-            if on {
-                if st.cfg.mac.on {
-                    "Mac mode"
-                } else {
-                    "Smooth"
-                }
-            } else {
-                "Windows taskbar"
-            }
-        );
         let (all, name) = (all.clone(), m.name.clone());
-        l.switch(&title, &sub, on, Act::Set(Rc::new(move |c| c.switch_display(&all, &name))));
+        let turn = |to: bool| {
+            if to == on {
+                Act::None
+            } else {
+                Act::Set(Rc::new({
+                    let (all, name) = (all.clone(), name.clone());
+                    move |c: &mut Config| c.switch_display(&all, &name)
+                }))
+            }
+        };
+        let title = format!("Display {}{}", n + 1, if m.primary { " (main)" } else { "" });
+        l.choose(&title, &format!("{} × {}", m.w, m.h), &[(own.into(), on, turn(true)), ("Windows".into(), !on, turn(false))]);
     }
-    l.note("A display that is off keeps the normal Windows taskbar. At least one stays on.");
+    l.note("Windows: that display keeps its normal taskbar. At least one display stays with Smooth.");
+    let ours: Rc<Vec<String>> = Rc::new(st.our_displays().map(String::from).collect());
+    if ours.len() < 2 {
+        return;
+    }
+    let things: Vec<(Thing, &str)> = if mac {
+        Part::ALL.iter().map(|p| (Thing::Part(*p), part_name(*p))).collect()
+    } else {
+        Island::ALL.iter().filter(|i| **i != Island::MenuBar).map(|i| (Thing::Island(*i), island_name(*i))).collect()
+    };
+    for (t, title) in things {
+        let one = |(n, m): (usize, &smooth_platform::util::Monitor)| {
+            let (ours, name) = (ours.clone(), m.name.clone());
+            (format!("Display {}", n + 1), st.shows(m.id, t), Act::Set(Rc::new(move |c: &mut Config| c.switch_on(&ours, &name, t))))
+        };
+        let items: Vec<_> = st.displays.iter().enumerate().filter(|(_, m)| ours.contains(&m.name)).map(one).collect();
+        l.choose(title, "", &items);
+    }
+    l.note("Click a display to show something there, or to take it away.");
+}
+fn part_name(p: Part) -> &'static str {
+    match p {
+        Part::TopBar => "Menu bar",
+        Part::Dock => "Dock",
+        Part::DynamicIsland => "Dynamic Island",
+        Part::Load => "Processor and memory",
+        Part::Speed => "Network speed",
+        Part::Music => "Now Playing",
+        Part::TrayIcons => "Pinned tray icons",
+        Part::Sky => "Weather",
+        Part::Loudness => "Sound",
+        Part::Spotlight => "Spotlight",
+    }
 }
 
 /// Accent and glass that go well together.

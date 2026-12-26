@@ -81,7 +81,7 @@ fn streams(d: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let name = wide(e.get(..(u16_at(e, 64)? as usize).clamp(2, 64) - 2)?);
         Some((name, e[66], u32_at(e, 116)?, u32_at(e, 120)? as usize))
     };
-    let entries: Vec<_> = folder.chunks_exact(128).filter_map(entry).collect();
+    let entries: Vec<_> = folder.as_chunks::<128>().0.iter().filter_map(|e| entry(e)).collect();
     // Small streams share a big one, with a table of their own.
     let small = chain(entries.iter().find(|e| e.1 == 5)?.2);
     let small_table: Vec<u32> = chain(u32_at(d, 60)?).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();

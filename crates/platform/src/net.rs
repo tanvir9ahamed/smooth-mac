@@ -10,6 +10,8 @@ use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::NetworkManagement::WindowsFirewall::*;
+use windows::Win32::System::Com::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -28,8 +30,20 @@ pub struct Bluetooth {
     pub connected: bool,
     pub battery: Option<u8>,
 }
+/// A connection by cable.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Ethernet {
+    pub name: String,
+    /// Not switched off.
+    pub on: bool,
+    /// There is a cable with something at its other end.
+    pub linked: bool,
+}
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
+    pub ethernet: Option<Ethernet>,
+    /// The address of this computer in its own network.
+    pub address: String,
     pub online: bool,
     /// Name of the connection; the network's name on Wi-Fi.
     pub name: String,
@@ -57,6 +71,8 @@ pub enum Cmd {
     Devices,
     WifiPower(bool),
     BluetoothPower(bool),
+    /// Windows asks the user first: only an administrator may do this.
+    EthernetPower(String, bool),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
     Check(String, u8, bool),
@@ -73,7 +89,49 @@ fn power(kind: RadioKind, on: bool) {
     }
 }
 
+/// Software that pretends to be a network card.
+fn pretends(device: &str) -> bool {
+    let d = device.to_lowercase();
+    ["virtual", "vpn", "tap-", "tap ", "tunnel", "wireguard", "wintun", "loopback", "bluetooth", "wi-fi", "wifi", "wireless", "802.11", "vmware", "zerotier", "tailscale", "wan miniport"]
+        .iter()
+        .any(|w| d.contains(w))
+}
+/// The cable: one that is plugged in, or else one that is on.
+fn ethernet() -> Option<Ethernet> {
+    /// The folder `Network connections`, which also knows what is switched off.
+    const CONNECTIONS: GUID = GUID::from_u128(0xba126ad1_2166_11d1_b1d0_00805fc1270e);
+    unsafe {
+        let all: INetConnectionManager = CoCreateInstance(&CONNECTIONS, None, CLSCTX_ALL).ok()?;
+        let list = all.EnumConnections(NCME_DEFAULT).ok()?;
+        let mut found: Vec<Ethernet> = vec![];
+        // Nobody has more.
+        for _ in 0..64 {
+            let (mut one, mut n) = ([None], 0);
+            if list.Next(&mut one, &mut n).is_err() || n == 0 {
+                break;
+            }
+            let Some(p) = one[0].take().and_then(|c| c.GetProperties().ok()).filter(|p| !p.is_null()) else { continue };
+            let (name, device) = ((*p).pszwName.to_string().unwrap_or_default(), (*p).pszwDeviceName.to_string().unwrap_or_default());
+            if (*p).MediaType == NCM_LAN && !name.is_empty() && !pretends(&device) {
+                let s = (*p).Status;
+                found.push(Ethernet { name, on: s != NCS_DISCONNECTED && s != NCS_HARDWARE_DISABLED && s != NCS_HARDWARE_NOT_PRESENT, linked: s == NCS_CONNECTED });
+            }
+            // What `NcFreeNetconProperties` does.
+            for x in [(*p).pszwName.0 as *const _, (*p).pszwDeviceName.0 as _, p as _] {
+                CoTaskMemFree(Some(x));
+            }
+        }
+        found.into_iter().max_by_key(|e| (e.linked, e.on))
+    }
+}
+/// The address other computers in the same network know this one by. Nothing is sent to find it out.
+fn address() -> String {
+    let to = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr()));
+    to.map(|a| a.ip().to_string()).unwrap_or_default()
+}
+
 fn status(n: &mut Net) {
+    (n.ethernet, n.address) = (ethernet(), address());
     (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
     let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
     n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
@@ -365,6 +423,14 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 }
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
+                Cmd::EthernetPower(name, on) => {
+                    if !name.contains('"') {
+                        crate::util::run("netsh.exe", &format!("interface set interface name=\"{name}\" admin={}", if on { "enabled" } else { "disabled" }), true);
+                    }
+                    for ms in [1000, 3000, 7000] {
+                        later(&own, ms, Cmd::Refresh);
+                    }
+                }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {

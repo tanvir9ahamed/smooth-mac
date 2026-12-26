@@ -333,6 +333,39 @@ pub fn record_screen() {
     let all: Vec<INPUT> = keys.iter().map(|k| press(*k, false)).chain(keys.iter().rev().map(|k| press(*k, true))).collect();
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }
+/// Press a shortcut such as `Ctrl+Shift+T` in the program that has the keyboard.
+pub fn chord(keys: &str) {
+    let one = |k: &str| {
+        Some(match k {
+            "Ctrl" => VK_CONTROL,
+            "Shift" => VK_SHIFT,
+            "Alt" => VK_MENU,
+            "Left" => VK_LEFT,
+            "Right" => VK_RIGHT,
+            "Enter" => VK_RETURN,
+            "F4" => VK_F4,
+            "F5" => VK_F5,
+            "F11" => VK_F11,
+            "Comma" => VK_OEM_COMMA,
+            "Plus" => VK_OEM_PLUS,
+            "Minus" => VK_OEM_MINUS,
+            _ if k.len() == 1 => VIRTUAL_KEY(k.bytes().next()?.to_ascii_uppercase() as u16),
+            _ => return None,
+        })
+    };
+    let Some(v) = keys.split('+').map(one).collect::<Option<Vec<_>>>() else { return };
+    let all: Vec<INPUT> = v.iter().map(|k| press(*k, false)).chain(v.iter().rev().map(|k| press(*k, true))).collect();
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+/// Type something, whatever the layout of the keyboard is.
+pub fn write(text: &str) {
+    let key = |c: u16, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: c, dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE }, dwExtraInfo: OURS, ..Default::default() } },
+    };
+    let all: Vec<INPUT> = text.encode_utf16().flat_map(|c| [key(c, false), key(c, true)]).collect();
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {

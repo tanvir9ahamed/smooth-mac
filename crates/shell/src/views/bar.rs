@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, NoteSize};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, NoteSize, Part};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -650,8 +650,15 @@ fn menu_bar(f: &mut Flow, st: &State, ctx: Ctx) {
     match front(st) {
         Some(id) => {
             let name: String = st.app_name(id).chars().take(32).collect();
-            entry(f, &name, String::new(), menu(Menu::App(id.into())), &mut |f| f.text(&name, 13.0, 600, c.text));
+            entry(f, &name, String::new(), menu(Menu::Front(id.into())), &mut |f| f.text(&name, 13.0, 600, c.text));
             if st.cfg.mac.menus {
+                let mut names = vec![("File", Menu::Doc), ("Edit", Menu::Edit)];
+                if super::menu::browser(&st.front_exe()) {
+                    names.extend([("History", Menu::History), ("Bookmarks", Menu::Bookmarks)]);
+                }
+                for (name, m) in names {
+                    entry(f, name, String::new(), menu(m), &mut |f| f.text(name, 13.0, 400, c.text));
+                }
                 entry(f, "Window", String::new(), Act::Windows(id.into()), &mut |f| f.text("Window", 13.0, 400, c.text));
             }
         }
@@ -668,19 +675,20 @@ fn menu_bar(f: &mut Flow, st: &State, ctx: Ctx) {
     let mut out = 0;
     loop {
         let mut dry = Flow { ui: None, sh: f.sh, c, x: 0.0, h: f.h };
-        extras(&mut dry, st, out);
+        extras(&mut dry, st, ctx, out);
         if left + dry.x + 6.0 <= ctx.w || out == 4 {
             f.x = (ctx.w - dry.x - 6.0).floor();
             break;
         }
         out += 1;
     }
-    extras(f, st, out);
+    extras(f, st, ctx, out);
 }
 /// The right part of the menu bar, without the first `out` groups.
-fn extras(f: &mut Flow, st: &State, out: usize) {
+fn extras(f: &mut Flow, st: &State, ctx: Ctx, out: usize) {
+    let on = |p| st.has(ctx.monitor, p);
     let (c, m) = (f.c, &st.cfg.mac);
-    if m.show_load && out < 1 {
+    if on(Part::Load) && out < 1 {
         let s = &st.stats;
         let used = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
         for (glyph, v, i) in [(g::CPU, s.cpu, Island::Cpu), (g::MEMORY, used, Island::Memory)] {
@@ -691,7 +699,19 @@ fn extras(f: &mut Flow, st: &State, out: usize) {
             });
         }
     }
-    if let Some(t) = st.track.as_ref().filter(|_| m.show_music && out < 2) {
+    if on(Part::Speed) && out < 1 {
+        let s = &st.stats;
+        let spoken = format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up));
+        entry(f, "Network speed", spoken, Act::Toggle(What::Quick(Quick::Network)), &mut |f| {
+            for (mark, v) in [("↓", s.down), ("↑", s.up)] {
+                f.text(mark, 12.0, 600, if mark == "↓" { c.accent } else { c.good });
+                f.gap(2.0);
+                f.sized(&speed(v), "88.8 MB/s", 12.0, 400, c.text);
+                f.gap(4.0);
+            }
+        });
+    }
+    if let Some(t) = st.track.as_ref().filter(|_| on(Part::Music) && out < 2) {
         let title: String = if t.title.chars().count() > 24 { t.title.chars().take(23).chain(['…']).collect() } else { t.title.clone() };
         entry(f, tr("Music"), t.title.clone(), Act::Toggle(What::Home), &mut |f| {
             f.icon(if t.playing { g::PLAY } else { g::PAUSE }, 11.0, music_color(st));
@@ -703,12 +723,12 @@ fn extras(f: &mut Flow, st: &State, out: usize) {
         let left = countdown(t.left().as_secs_f32().ceil() as i64);
         entry(f, tr("Timer"), left.clone(), Act::Toggle(What::Home), &mut |f| f.sized(&left, &countdown(t.total), 12.5, 600, c.accent));
     }
-    if m.show_tray && out < 3 {
+    if on(Part::TrayIcons) && out < 3 {
         for i in pinned_tray(st).take(8) {
             f.add(28.0, |ui, r| super::quick::tray_icon(ui, i, r.center(24.0, 24.0)));
         }
     }
-    if let Some(w) = st.weather.as_ref().filter(|_| m.show_weather && out < 4) {
+    if let Some(w) = st.weather.as_ref().filter(|_| on(Part::Sky) && out < 4) {
         entry(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
             f.text(sky_glyph(w.sky, w.day), 12.5, 400, c.text);
             f.gap(4.0);
@@ -735,13 +755,13 @@ fn extras(f: &mut Flow, st: &State, out: usize) {
             f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
         });
     }
-    if m.show_volume {
+    if on(Part::Loudness) {
         entry(f, tr("Sound"), percent(st.sound.volume), settings(Quick::Sound), &mut |f| f.icon(volume_glyph(st), 14.0, if st.sound.muted { c.dim } else { c.text }));
     }
     let net = if st.net.name.is_empty() { tr("Not connected").to_string() } else { st.net.name.clone() };
     let to = if st.net.wifi.is_some() { settings(Quick::Wifi) } else { settings(Quick::Main) };
     entry(f, tr("Network"), net, to, &mut |f| f.icon(net_glyph(st), 14.0, if st.net.online { c.text } else { c.dim }));
-    if m.show_search {
+    if on(Part::Spotlight) {
         entry(f, "Spotlight", String::new(), Act::Toggle(What::Start), &mut |f| f.icon(g::SEARCH, 13.0, c.text));
     }
     entry(f, "Control Centre", String::new(), settings(Quick::Main), &mut |f| {

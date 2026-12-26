@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Arrange, Edge, Island, Zone};
+use smooth_core::config::{Arrange, Edge, Island, Part, Thing, Zone};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -20,8 +20,10 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         return desktop(st, sh, ctx);
     }
     let order = &st.cfg.bar.order;
+    // A panel needs the island it grows out of.
+    let shown = |i: Island| grown.is_some_and(|g| g.0 == i) || st.shows(ctx.monitor, Thing::Island(i));
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    let mut items: Vec<_> = order.iter().filter(|i| shown(**i)).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // The apps take what the others leave.
@@ -121,8 +123,14 @@ fn desktop(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
     let room = ctx.w - 2.0 * MARGIN - bar::dock_extras(st) - DOCK_PAD;
     ctx.apps = fit_apps(st.tasks_on(ctx.monitor).len(), slot, 0.0, room);
     let (w, h) = bar::size(st, sh, *ctx, Island::Apps);
-    let mut v = vec![(Island::MenuBar, rect(0.0, 0.0, ctx.w, MENU_H)), (Island::Apps, rect(((ctx.w - w) / 2.0).round(), ctx.h - DOCK_GAP - h, w, h))];
-    if bar::speaks(st) {
+    let mut v = vec![];
+    if st.has(ctx.monitor, Part::TopBar) {
+        v.push((Island::MenuBar, rect(0.0, 0.0, ctx.w, MENU_H)));
+    }
+    if st.has(ctx.monitor, Part::Dock) {
+        v.push((Island::Apps, rect(((ctx.w - w) / 2.0).round(), ctx.h - DOCK_GAP - h, w, h)));
+    }
+    if bar::speaks(st) && st.has(ctx.monitor, Part::DynamicIsland) {
         let (w, h) = bar::size(st, sh, *ctx, Island::Pill);
         v.push((Island::Pill, rect(((ctx.w - w) / 2.0).round(), MENU_H + 6.0, w, h)));
     }
@@ -133,9 +141,12 @@ pub const MENU_H: f32 = 30.0;
 pub const DOCK_GAP: f32 = 6.0;
 pub const DOCK_PAD: f32 = 40.0;
 /// How much of the screen is kept free at the top and at the bottom.
-pub fn strips(st: &State) -> (f32, f32) {
+pub fn strips(st: &State, monitor: isize) -> (f32, f32) {
     match st.cfg.bar.edge {
-        _ if st.cfg.mac.on => (MENU_H, bar::dock_height(st) + 2.0 * DOCK_GAP),
+        _ if st.cfg.mac.on => {
+            let part = |p, h| if st.has(monitor, p) { h } else { 0.0 };
+            (part(Part::TopBar, MENU_H), part(Part::Dock, bar::dock_height(st) + 2.0 * DOCK_GAP))
+        }
         Edge::Top => (STRIP, 0.0),
         Edge::Bottom => (0.0, STRIP),
     }
@@ -154,7 +165,7 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
     let up = upwards(st, ctx, from.cy());
     let inset = match st.cfg.mac.on {
-        true if up => strips(st).1 + gap,
+        true if up => strips(st, ctx.monitor).1 + gap,
         true => MENU_H + 8.0,
         false => MARGIN + bar::pill_height(st) + gap,
     };
@@ -174,7 +185,7 @@ pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect 
         // The Dock is as high as its icons, and what grows there reaches above it.
         true if mac => {
             let grown = if st.cfg.bar.magnify { (st.cfg.icon_size() * (st.cfg.zoom() - 1.0) - 8.0).max(0.0) } else { 0.0 };
-            ctx.h - strips(st).1 + DOCK_GAP - grown - gap - s.1
+            ctx.h - strips(st, ctx.monitor).1 + DOCK_GAP - grown - gap - s.1
         }
         true => from.y.min(bottom + 3.0) - gap - s.1,
         false if mac => from.bottom().max(MENU_H) + gap.min(6.0),
@@ -185,7 +196,7 @@ pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect 
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let bottom = upwards(st, ctx, y);
-    let (above_us, below) = strips(st);
+    let (above_us, below) = strips(st, ctx.monitor);
     if if bottom { y > ctx.h - below } else { y < above_us } {
         // A menu of the menu bar hangs from its name, not around the pointer.
         let x = if st.cfg.mac.on && !bottom { x + s.0 / 2.0 - 16.0 } else { x };
@@ -373,6 +384,32 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_screen_can_go_without() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        ctx.monitor = 2;
+        let display = |id, name: &str| smooth_platform::util::Monitor { id, name: name.into(), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, primary: id == 1 };
+        st.displays = vec![display(1, "A"), display(2, "B")];
+        st.cfg.bar.all_screens = true;
+        let all = ["A".to_string(), "B".to_string()];
+        let has = |st: &State, ctx: &mut Ctx, i, grown| islands(st, &sh, ctx, grown).iter().any(|p| p.0 == i);
+        for i in [Island::Status, Island::Pill, Island::Apps] {
+            assert!(has(&st, &mut ctx, i, None));
+            st.cfg.switch_on(&all, "B", Thing::Island(i));
+            assert!(!has(&st, &mut ctx, i, None));
+        }
+        assert!(has(&st, &mut ctx, Island::Pill, Some((Island::Pill, (600.0, 400.0)))), "a panel needs its island");
+        ctx.monitor = 1;
+        assert!(has(&st, &mut ctx, Island::Apps, None));
+        st.cfg.mac.on = true;
+        st.cfg.switch_on(&all, "A", Thing::Part(Part::Dock));
+        st.cfg.switch_on(&all, "B", Thing::Part(Part::TopBar));
+        assert_eq!((strips(&st, 1).1, strips(&st, 2).0), (0.0, 0.0));
+        assert!(!has(&st, &mut ctx, Island::Apps, None) && has(&st, &mut ctx, Island::MenuBar, None));
+        ctx.monitor = 2;
+        assert!(has(&st, &mut ctx, Island::Apps, None) && !has(&st, &mut ctx, Island::MenuBar, None));
     }
     #[test]
     fn a_full_bar_gives_up_widgets_before_apps() {

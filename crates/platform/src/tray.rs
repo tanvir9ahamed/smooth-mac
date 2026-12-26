@@ -162,7 +162,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
             false
         }),
         ADD | MODIFY => {
-            if r.what == MODIFY && at.is_none() {
+            // One that was there before us: with its picture and where to send clicks, a change says all there is to know.
+            let whole = NIF_MESSAGE.0 | NIF_ICON.0;
+            if r.what == MODIFY && at.is_none() && (r.flags & whole != whole || r.hwnd == 0) {
                 return None;
             }
             let i = at.unwrap_or_else(|| {
@@ -253,10 +255,30 @@ impl Restart {
     }
 }
 
+/// While Explorer's taskbar was in front, icons went there. Ask for them again, but not for ever:
+/// programs do some work for each request.
+#[derive(Default)]
+struct Lost {
+    behind: bool,
+    asked: u8,
+}
+impl Lost {
+    /// `was`, `now`: whether we were in front, and whether we are.
+    fn tick(&mut self, was: bool, now: bool) -> bool {
+        self.behind |= !was;
+        let ask = self.behind && now && self.asked < 5;
+        if ask {
+            (self.behind, self.asked) = (false, self.asked + 1);
+        }
+        ask
+    }
+}
+
 struct Host {
     icons: Vec<Icon>,
     post: Post<Event>,
     restart: Restart,
+    lost: Lost,
 }
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -445,20 +467,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let bar = lend_tasks(h);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
-                if first.is_some_and(|f| f != h) {
+                let was = first == Some(h);
+                if !was {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
                 }
-                let mut ask = vec![];
+                let (mut ask, mut all) = (vec![], false);
                 let dead = HOST.with_borrow_mut(|host| {
                     let host = host.as_mut()?;
                     let n = host.icons.len();
                     host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
+                    all = host.lost.tick(was, first == Some(h));
                     ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
                 });
                 if let Some((p, i)) = dead {
                     p(Event::Icons(i));
+                }
+                if all {
+                    let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
                 }
                 for owner in ask {
                     let _ = PostMessageW(Some(hwnd(owner)), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
@@ -490,7 +517,7 @@ pub fn start(post: Post<Event>) {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default() }));
+        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default(), lost: Lost::default() }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
@@ -606,6 +633,21 @@ mod tests {
             b[8 + 24 + i * 2..][..2].copy_from_slice(&u.to_le_bytes());
         }
         b
+    }
+    #[test]
+    fn asks_again_after_being_behind() {
+        let mut l = Lost::default();
+        assert!(!l.tick(true, true));
+        assert!(!l.tick(false, false), "still behind");
+        assert!(l.tick(false, true));
+        assert!(!l.tick(true, true), "once is enough");
+        assert_eq!((0..20).filter(|_| l.tick(false, true)).count(), 4, "not for ever");
+    }
+    #[test]
+    fn a_full_change_brings_an_unknown_icon() {
+        let mut l = vec![];
+        assert_eq!(apply(&mut l, &parse(&wire(MODIFY, 7, 7, "x")).unwrap(), |_| None, drop), Some(true));
+        assert_eq!(l.len(), 1);
     }
     #[test]
     fn life_of_an_icon() {

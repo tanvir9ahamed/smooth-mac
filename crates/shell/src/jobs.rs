@@ -53,6 +53,7 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
+    Provider(Option<feeds::Provider>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
@@ -336,6 +337,11 @@ pub fn weather(link: &Link, t: &Town) {
     );
     let link = link.clone();
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+}
+/// Asks ipinfo.io, only while somebody looks at the page about the network.
+pub fn provider(link: &Link) {
+    let link = link.clone();
+    thread("provider", move || link.send(Msg::Provider(os::web::get("https://ipinfo.io/json").ok().and_then(|j| feeds::provider(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
     // It knows `zh`, but not `zh-tw`.

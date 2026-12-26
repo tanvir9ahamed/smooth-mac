@@ -136,9 +136,39 @@ pub fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// How this computer looks from the internet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Provider {
+    pub address: String,
+    pub name: String,
+    pub place: String,
+}
+/// What ipinfo.io answers.
+pub fn provider(json: &str) -> Option<Provider> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().trim().to_string();
+    let org = text("org");
+    // `AS15169 Google LLC`
+    let name = match org.split_once(' ') {
+        Some((n, rest)) if n.starts_with("AS") && n.len() > 2 && n[2..].bytes().all(|b| b.is_ascii_digit()) => rest.to_string(),
+        _ => org,
+    };
+    let place = [text("city"), text("country")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+    let address = text("ip");
+    (!address.is_empty()).then_some(Provider { address, name, place })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_the_provider() {
+        let p = provider(r#"{"ip":"192.0.2.4","city":"Dhaka","country":"BD","org":"AS64500 Example Net Ltd."}"#).unwrap();
+        assert_eq!((p.address.as_str(), p.name.as_str(), p.place.as_str()), ("192.0.2.4", "Example Net Ltd.", "Dhaka, BD"));
+        assert_eq!(provider(r#"{"ip":"192.0.2.4","org":"ASé"}"#).unwrap().name, "ASé");
+        assert_eq!(provider("{}"), None);
+        assert_eq!(provider("oops"), None);
+    }
     #[test]
     fn picks_a_london() {
         let t = towns(

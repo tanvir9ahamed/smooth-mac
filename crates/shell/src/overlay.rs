@@ -69,6 +69,8 @@ pub fn in_the_middle(w: &What) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Here,
+    /// In Mac mode: the menu bar, while the Dock hides.
+    Menu,
     /// Only the pill, because it has something to say.
     Pill,
     /// Nothing of it, but there is a panel in the middle of the screen.
@@ -82,6 +84,8 @@ pub enum Side {
 pub struct Scene {
     /// The bar is not wanted right now.
     pub away: bool,
+    /// But the menu bar stays.
+    pub keep: bool,
     /// The pointer called it back.
     pub revealed: bool,
     /// Something belonging to the bar is open.
@@ -93,6 +97,7 @@ impl Side {
     pub fn of(s: Scene) -> Side {
         match s {
             _ if !s.away || s.revealed || s.used => Side::Here,
+            _ if s.keep => Side::Menu,
             _ if s.news => Side::Pill,
             _ if s.middle => Side::Panel,
             _ => Side::Gone,
@@ -101,6 +106,7 @@ impl Side {
     pub fn shows(self, i: Island) -> bool {
         match self {
             Side::Here => true,
+            Side::Menu => matches!(i, Island::MenuBar | Island::Pill),
             Side::Pill => i == Island::Pill,
             Side::Panel | Side::Gone => false,
         }
@@ -289,7 +295,7 @@ impl Overlay {
             return self.forget_strip();
         }
         // Windows knows one strip for each window, and there are two of those.
-        let (top, bottom) = layout::strips(st);
+        let (top, bottom) = self.wanted_strips(st);
         for (i, (height, window)) in [(top, self.input), (bottom, self.show)].into_iter().enumerate() {
             if height > 0.0 {
                 self.strips[i].get_or_insert_with(|| Strip::new(window, win::STRIP)).set(&self.m, i == 0, (height * self.scale).round() as i32);
@@ -299,12 +305,17 @@ impl Overlay {
         }
         self.strip_at = Some(Instant::now());
     }
+    /// What is kept free. A Dock that hides needs nothing.
+    fn wanted_strips(&self, st: &State) -> (f32, f32) {
+        let (top, bottom) = layout::strips(st, self.m.id);
+        (top, if st.cfg.bar.hide == smooth_core::config::Hide::Never { bottom } else { 0.0 })
+    }
     /// Re-apply the reserved strip if Explorer dropped it from this screen's work area.
     pub fn check_strip(&mut self, st: &State) {
         if self.strips.iter().all(|s| s.is_none()) || self.strip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
-        let (top, bottom) = layout::strips(st);
+        let (top, bottom) = self.wanted_strips(st);
         let bare = |w, at_top, height: f32| smooth_platform::taskbar::strip_uncovered(w, &self.m, at_top, (height * self.scale).round() as i32);
         if smooth_platform::taskbar::work_area(self.m.id).is_some_and(|w| bare(w, true, top) || bare(w, false, bottom)) {
             // Every attempt moves the windows and wakes Explorer. If it does not listen, asking for ever does not help.
@@ -318,7 +329,7 @@ impl Overlay {
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let height = if st.cfg.mac.on { layout::strips(st).1 } else { layout::STRIP + 4.0 - layout::MARGIN };
+        let height = if st.cfg.mac.on { layout::strips(st, self.m.id).1 } else { layout::STRIP + 4.0 - layout::MARGIN };
         let (m, h) = (&self.m, (height * self.scale).round() as i32);
         match st.cfg.edge_of(Island::Apps) {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
@@ -614,8 +625,8 @@ impl Overlay {
         if self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
-            let (top, bottom) = layout::strips(st);
-            for y in [(top > 0.0).then_some(0), (bottom > 0.0).then_some(self.m.h - strip)].into_iter().flatten() {
+            let (top, bottom) = layout::strips(st, self.m.id);
+            for y in [(top > 0.0 && self.side != Side::Menu).then_some(0), (bottom > 0.0).then_some(self.m.h - strip)].into_iter().flatten() {
                 v.push((0, y, self.m.w, y + strip, 0));
             }
         }
@@ -1038,6 +1049,8 @@ mod tests {
         assert_eq!(Side::of(Scene { used: true, news: true, ..away }), Side::Here);
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);
         assert_eq!(Side::of(Scene { middle: true, ..away }), Side::Panel);
+        assert_eq!(Side::of(Scene { keep: true, news: true, ..away }), Side::Menu);
+        assert!(Side::Menu.shows(Island::MenuBar) && !Side::Menu.shows(Island::Apps));
         assert!(Side::Pill.shows(Island::Pill) && !Side::Pill.shows(Island::Apps));
     }
 }

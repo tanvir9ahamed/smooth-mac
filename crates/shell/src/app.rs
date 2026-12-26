@@ -495,20 +495,24 @@ impl App {
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
-        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        let bar = self.visible && !self.game && self.screens.iter().any(|s| matches!(s.side, Side::Here | Side::Menu));
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && if self.st.cfg.mac.on { self.st.cfg.mac.show_load } else { self.st.cfg.bar.order.iter().any(measured) };
+        let speed = self.st.cfg.home.tiles.contains(&smooth_core::config::Tile::Speed);
+        let looked = matches!(self.panel(), Some(What::Quick(q)) if *q == Quick::Network || *q == Quick::Main && speed);
+        let stats = looked
+            || widget.is_some_and(|i| measured(&i))
+            || bar && if self.st.cfg.mac.on { self.st.cfg.mac.show_load || self.st.cfg.mac.show_speed } else { self.st.cfg.bar.order.iter().any(measured) };
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
                 Tick::Stats,
                 if self.st.cpu.len() < 2 {
                     250
-                } else if widget.is_some() {
+                } else if widget.is_some() || looked {
                     1000
                 } else {
                     2000
@@ -571,7 +575,7 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
-                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                let bar = self.visible && !self.game && self.screens.iter().any(|s| matches!(s.side, Side::Here | Side::Menu));
                 let disk_bar = bar && !self.st.cfg.mac.on && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
@@ -857,6 +861,22 @@ impl App {
         }
         self.after(Tick::Windows, 40);
     }
+    /// Give a window the keyboard and press something there, once it has it.
+    pub fn press_in(&mut self, h: isize, what: impl FnOnce() + Send + 'static) {
+        self.close_menu();
+        self.close(false);
+        wins::activate(h);
+        util::thread("press", move || {
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(30));
+                // Not while the button or a key is still down, and never in another window.
+                if wins::foreground() == h && !smooth_platform::keys::busy() {
+                    std::thread::sleep(Duration::from_millis(60));
+                    return what();
+                }
+            }
+        });
+    }
     /// Something is about to be started: its window is to have the keyboard.
     pub fn expect(&mut self) {
         let known = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
@@ -976,6 +996,12 @@ impl App {
             }
             Msg::Net(n) => {
                 if st.net != n {
+                    if st.net.name != n.name || st.net.address != n.address {
+                        st.provider = None;
+                        if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Quick(Quick::Network)) {
+                            jobs::provider(&self.link);
+                        }
+                    }
                     st.net = n;
                     self.dirty |= topic::NET;
                 }
@@ -1116,6 +1142,10 @@ impl App {
                 // Perhaps there is no network yet.
                 None => self.later(Tick::Weather, 60_000),
             },
+            Msg::Provider(p) => {
+                st.provider = p;
+                self.dirty |= topic::NET | topic::STATS;
+            }
             Msg::Towns(v) => {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
@@ -1407,7 +1437,7 @@ impl App {
     pub fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let on = c.bar.reserve_space && (c.bar.hide == Hide::Never || c.mac.on && c.mac.keep_menu) && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }
@@ -1579,10 +1609,16 @@ impl App {
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            // What hangs from the menu bar does not need the Dock.
+            let mac = &self.st.cfg.mac;
+            let keep = mac.on && mac.keep_menu && !full;
+            let low = [&self.shown.panel, &self.shown.menu].into_iter().flatten().any(|p| p.monitor == id && p.from.cy() > s.ctx.h / 2.0);
+            let used = (panel == Some(false) && !shot || panel.is_none() && menu) && (!keep || low);
             let side = Side::of(Scene {
                 away,
+                keep,
                 revealed: self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                used,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
             });
@@ -1618,6 +1654,8 @@ impl App {
         let (x, y) = self.pointer();
         let (top, bottom) = (y - s.m.y, s.m.y + s.m.h - y);
         (util::monitor_at(x, y) == s.m.id).then_some(match self.st.cfg.bar.edge {
+            // The menu bar that stays calls nothing.
+            _ if self.st.cfg.mac.on && self.st.cfg.mac.keep_menu => bottom,
             _ if self.st.cfg.mac.on => top.min(bottom),
             Edge::Bottom => bottom,
             Edge::Top => top,
@@ -1716,6 +1754,13 @@ impl App {
             let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
+        });
+        // Without the button on this screen it opens where that would be.
+        let from = from.or_else(|| {
+            let ctx = self.screen(monitor)?.ctx;
+            let low = if mac { island == Island::Apps } else { self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom };
+            let x = if matches!(island, Island::MenuBar | Island::Status) { ctx.w - 60.0 } else { ctx.w / 2.0 };
+            Some(rect(x, if low { ctx.h } else { 0.0 }, 0.0, 0.0))
         });
         if self.game && matches!(what, What::Start | What::Switcher) {
             if let Some(screen) = self.screen(monitor) {
@@ -1824,6 +1869,7 @@ impl App {
                         self.forget_password();
                         self.after(Tick::Rescan, 0);
                     }
+                    Quick::Network if self.st.provider.is_none() => jobs::provider(&self.link),
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::Refresh);
                     }
@@ -2263,6 +2309,7 @@ impl App {
             || was.bar.edge != now.bar.edge
             || was.bar.all_screens != now.bar.all_screens
             || was.general.off_displays != now.general.off_displays
+            || was.general.without != now.general.without
             || was.mac.on != now.mac.on
         {
             let open = self.shown.panel.clone();
@@ -2321,6 +2368,8 @@ impl App {
             self.later(Tick::Stats, 0);
         }
         if was.mac != now.mac {
+            self.reserve();
+            self.look_around();
             self.after(Tick::Restyle, 25);
             self.later(Tick::Stats, 0);
         }

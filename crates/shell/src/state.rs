@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, Island, Part, Thing};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -50,6 +50,8 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
+    /// Speed, addresses, provider.
+    Network,
     Tray,
     Wifi,
     Bluetooth,
@@ -67,6 +69,12 @@ pub enum Menu {
     Bar,
     /// Those of the menu bar: behind the mark, places to go, what to show.
     Mark,
+    /// The program in front, and what most of its kind can do.
+    Front(String),
+    Doc,
+    Edit,
+    History,
+    Bookmarks,
     Go,
     View,
     Power,
@@ -250,6 +258,12 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    /// Press a shortcut in a window.
+    Press(isize, &'static str),
+    /// Go to a page of a browser's own, in a new tab.
+    Address(isize, &'static str),
+    /// Switch the cable on or off.
+    Ethernet(String, bool),
     /// Connect to a computer: the arguments of Remote Desktop.
     Remote(String),
     Reveal(String),
@@ -451,6 +465,8 @@ pub struct State {
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub remotes: Vec<smooth_core::remote::Remote>,
+    /// As the internet sees this computer, since somebody wanted to know.
+    pub provider: Option<smooth_core::feeds::Provider>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
 
@@ -539,6 +555,7 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             remotes: vec![],
+            provider: None,
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
@@ -662,6 +679,22 @@ impl State {
         } else {
             Pill::Idle
         }
+    }
+    /// The connected screens Smooth is on, by name.
+    pub fn our_displays(&self) -> impl Iterator<Item = &str> {
+        self.displays.iter().filter(|d| self.cfg.on_display(&d.name, d.primary)).map(|d| d.name.as_str())
+    }
+    /// Is this on that screen?
+    pub fn shows(&self, monitor: isize, t: Thing) -> bool {
+        let name = self.displays.iter().find(|d| d.id == monitor).map_or("", |d| d.name.as_str());
+        self.cfg.shows(name, self.our_displays(), t)
+    }
+    pub fn has(&self, monitor: isize, p: Part) -> bool {
+        self.shows(monitor, Thing::Part(p))
+    }
+    /// The program file of the window in front, without its ending.
+    pub fn front_exe(&self) -> String {
+        self.wins.iter().find(|w| w.hwnd == self.active).map(|w| smooth_platform::util::file_stem(&w.exe).to_lowercase()).unwrap_or_default()
     }
     /// The installed apps that are known to record the screen, and the chosen one.
     pub fn recorders(&self) -> Vec<&os::apps::App> {

@@ -25,6 +25,35 @@ choice!(
     Finish { Frosted, Liquid }
 );
 choice!(
+    /// What Mac mode puts on a screen.
+    Part { TopBar, Dock, DynamicIsland, Load, Speed, Music, TrayIcons, Sky, Loudness, Spotlight }
+);
+/// Anything that can be on one screen and not on another. No two have the same name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Thing {
+    Island(Island),
+    Part(Part),
+}
+impl Thing {
+    /// One of the screens has to have it.
+    fn needed(self) -> bool {
+        match self {
+            Thing::Island(i) => i.fixed(),
+            Thing::Part(p) => matches!(p, Part::TopBar | Part::Dock | Part::DynamicIsland),
+        }
+    }
+}
+choice!(
+    /// What Control Centre can hold: first the wide ones, then the small ones.
+    Tile { Wifi, Ethernet, Bluetooth, Sound, Power, Speed, Quiet, Focus, Dark, Screenshot, Picker, NightLight, Cast, Accessibility, Record, Clipboard, Wallpaper, Displays }
+);
+impl Tile {
+    pub fn wide(self) -> bool {
+        self as u8 <= Tile::Speed as u8
+    }
+}
+choice!(
     /// Part of the screen an island is in.
     Zone { Left, Middle, Right }
 );
@@ -174,6 +203,8 @@ pub struct General {
     pub replace_taskbar: bool,
     /// Names of the screens that are left to Windows and its taskbar.
     pub off_displays: Vec<String>,
+    /// What a screen, by its name, does not have.
+    pub without: BTreeMap<String, Vec<Thing>>,
     /// Id of the app that records the screen; empty for what Windows has.
     pub recorder: String,
     pub win_key: bool,
@@ -320,6 +351,10 @@ pub struct Mac {
     pub menus: bool,
     pub show_weather: bool,
     pub show_load: bool,
+    /// How fast things come and go over the network.
+    pub show_speed: bool,
+    /// The menu bar stays while the Dock hides.
+    pub keep_menu: bool,
     pub show_music: bool,
     pub show_tray: bool,
     pub show_volume: bool,
@@ -346,6 +381,8 @@ impl Default for Mac {
             menus: true,
             show_weather: true,
             show_load: false,
+            show_speed: true,
+            keep_menu: true,
             show_music: true,
             show_tray: true,
             show_volume: true,
@@ -359,6 +396,8 @@ impl Default for Mac {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    /// What Control Centre shows, in this order.
+    pub tiles: Vec<Tile>,
     pub media: bool,
     pub timer: bool,
     pub stash: bool,
@@ -447,6 +486,7 @@ impl Default for General {
             size: Size::Normal,
             replace_taskbar: true,
             off_displays: vec![],
+            without: BTreeMap::new(),
             recorder: String::new(),
             win_key: true,
             alt_tab: true,
@@ -507,7 +547,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { tiles: Tile::ALL.to_vec(), media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -640,6 +680,84 @@ impl Config {
             primary
         }
     }
+    /// Show a tile of Control Centre, or do not.
+    pub fn switch_tile(&mut self, t: Tile) {
+        if self.home.tiles.contains(&t) {
+            self.home.tiles.retain(|x| *x != t);
+        } else {
+            self.home.tiles.push(t);
+        }
+    }
+    /// Past the next one of the same size.
+    pub fn move_tile(&mut self, t: Tile, right: bool) {
+        let v = &mut self.home.tiles;
+        let same: Vec<usize> = (0..v.len()).filter(|i| v[*i].wide() == t.wide()).collect();
+        let Some(at) = same.iter().position(|i| v[*i] == t) else { return };
+        let to = if right { at + 1 } else { at.wrapping_sub(1) };
+        if let Some(to) = same.get(to) {
+            v.swap(same[at], *to);
+        }
+    }
+    /// Is this wanted on any screen at all?
+    fn wanted(&self, t: Thing) -> bool {
+        let m = &self.mac;
+        match t {
+            Thing::Island(i) => self.bar.order.contains(&i),
+            Thing::Part(p) => match p {
+                Part::TopBar | Part::Dock | Part::DynamicIsland => true,
+                Part::Load => m.show_load,
+                Part::Speed => m.show_speed,
+                Part::Music => m.show_music,
+                Part::TrayIcons => m.show_tray,
+                Part::Sky => m.show_weather,
+                Part::Loudness => m.show_volume,
+                Part::Spotlight => m.show_search,
+            },
+        }
+    }
+    fn want(&mut self, t: Thing, on: bool) {
+        let m = &mut self.mac;
+        match t {
+            Thing::Island(i) if !on => self.bar.order.retain(|x| *x != i),
+            Thing::Island(i) if !self.bar.order.contains(&i) => self.bar.add(i),
+            Thing::Part(Part::Load) => m.show_load = on,
+            Thing::Part(Part::Speed) => m.show_speed = on,
+            Thing::Part(Part::Music) => m.show_music = on,
+            Thing::Part(Part::TrayIcons) => m.show_tray = on,
+            Thing::Part(Part::Sky) => m.show_weather = on,
+            Thing::Part(Part::Loudness) => m.show_volume = on,
+            Thing::Part(Part::Spotlight) => m.show_search = on,
+            _ => {}
+        }
+    }
+    /// Is this on the screen `name`? `all`: the connected screens Smooth is on.
+    pub fn shows<'a>(&self, name: &str, mut all: impl Iterator<Item = &'a str>, t: Thing) -> bool {
+        let hides = |d: &str| self.general.without.get(d).is_some_and(|v| v.contains(&t));
+        // The screen that has the only Dock may have been unplugged.
+        self.wanted(t) && (!hides(name) || t.needed() && all.all(hides))
+    }
+    /// Put something on one screen, or take it from there. What has to be somewhere stays on the last one.
+    pub fn switch_on(&mut self, all: &[String], name: &str, t: Thing) {
+        let shown = |c: &Config, d: &str| c.shows(d, all.iter().map(String::as_str), t);
+        let mut on: Vec<String> = all.iter().filter(|d| shown(self, d)).cloned().collect();
+        if !on.iter().any(|d| d == name) {
+            on.push(name.into());
+        } else if on.len() > 1 || !t.needed() {
+            on.retain(|d| d != name);
+        } else {
+            return;
+        }
+        self.want(t, !on.is_empty());
+        for d in all {
+            let v = self.general.without.entry(d.clone()).or_default();
+            v.retain(|x| *x != t);
+            // What is off everywhere comes back everywhere.
+            if !on.is_empty() && !on.contains(d) {
+                v.push(t);
+            }
+        }
+        self.general.without.retain(|_, v| !v.is_empty());
+    }
     /// Switch one of the connected screens (name, main one) on or off. The last one stays on.
     pub fn switch_display(&mut self, all: &[(String, bool)], name: &str) {
         let mut off: Vec<String> = all.iter().filter(|d| !self.on_display(&d.0, d.1)).map(|d| d.0.clone()).collect();
@@ -664,6 +782,13 @@ impl Config {
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
         }
+        let mut tiles = vec![];
+        self.home.tiles.retain(|t| {
+            !tiles.contains(t) && {
+                tiles.push(*t);
+                true
+            }
+        });
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| *i != Island::MenuBar && seen.insert(*i));
         let within = |v: f32, a: f32, b: f32, or: f32| if v.is_finite() { v.clamp(a, b) } else { or };
@@ -745,6 +870,45 @@ mod tests {
         // What is moved afterwards stays where it was put.
         c.bar.order.swap(0, 8);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn tiles_and_the_dock_can_be_chosen() {
+        let mut c = Config::default();
+        c.switch_tile(Tile::Cast);
+        assert!(!c.home.tiles.contains(&Tile::Cast));
+        c.switch_tile(Tile::Cast);
+        assert_eq!(c.home.tiles.last(), Some(&Tile::Cast));
+        c.move_tile(Tile::Quiet, false);
+        assert_eq!(c.home.tiles.iter().find(|t| !t.wide()), Some(&Tile::Quiet), "small ones stay behind the wide ones");
+        c.move_tile(Tile::Wifi, true);
+        assert_eq!(c.home.tiles[..2], [Tile::Ethernet, Tile::Wifi]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        assert_eq!(Config::parse("[general]\nwithout = { A = ['dock', 'disk', 'tray-icons'] }").general.without["A"].len(), 3);
+    }
+    #[test]
+    fn each_screen_has_its_own_things() {
+        let mut c = Config::default();
+        let all = ["A".to_string(), "B".to_string()];
+        let on = |c: &Config, t| ["A", "B"].map(|n| c.shows(n, ["A", "B"].into_iter(), t));
+        let dock = Thing::Part(Part::Dock);
+        c.switch_on(&all, "A", dock);
+        assert_eq!(on(&c, dock), [false, true]);
+        assert!(c.shows("A", ["A"].into_iter(), dock), "the other screen is gone");
+        c.switch_on(&all, "B", dock);
+        assert_eq!(on(&c, dock), [false, true], "it has to be somewhere");
+        c.switch_on(&all, "A", dock);
+        assert!(c.general.without.is_empty() && on(&c, dock) == [true, true]);
+        // Off everywhere, then only on one.
+        for t in [Thing::Part(Part::Load), Thing::Island(Island::Disk)] {
+            c.want(t, false);
+            c.switch_on(&all, "B", t);
+            assert_eq!((on(&c, t), c.wanted(t)), ([false, true], true));
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+            c.switch_on(&all, "B", t);
+            assert_eq!((on(&c, t), c.wanted(t)), ([false, false], false));
+            assert!(c.general.without.is_empty());
+        }
     }
 
     #[test]

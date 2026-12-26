@@ -13,6 +13,12 @@ struct Item {
     label: String,
     act: Act,
     bad: bool,
+    /// The keys that do the same.
+    keys: &'static str,
+}
+/// Is this program (its file, without `.exe`) a browser? They all know the same shortcuts.
+pub fn browser(exe: &str) -> bool {
+    ["chrome", "msedge", "brave", "opera", "vivaldi", "chromium", "firefox", "librewolf", "zen", "waterfox", "thorium"].contains(&exe)
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -30,8 +36,10 @@ pub fn question(st: &State, id: &str) -> String {
     tr("Uninstall {}?").replace("{}", &name)
 }
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, keys: "" });
+    let front = st.active;
+    let key = |glyph, label: &str, keys: &'static str| Some(Item { glyph, label: label.into(), act: Act::Press(front, keys), bad: false, keys });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, keys: "" });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -80,7 +88,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, keys: "" };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
@@ -119,6 +127,68 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             None,
             i(g::CLOSE, "Quit Smooth", Act::Quit),
         ],
+        Menu::Front(id) => {
+            let exe = st.front_exe();
+            let mut v = vec![];
+            if browser(&exe) {
+                let mozilla = ["firefox", "librewolf", "zen", "waterfox"].contains(&exe.as_str());
+                let page = |chrome, firefox| Act::Address(front, if mozilla { firefox } else { chrome });
+                v.extend([
+                    key(g::ADD, "New Tab", "Ctrl+T"),
+                    i(g::SETTINGS, "Settings…", page("chrome://settings", "about:preferences")),
+                    key(g::DOWNLOAD, "Downloads", if exe == "firefox" { "Ctrl+Shift+Y" } else { "Ctrl+J" }),
+                    i(g::APPS, "Extensions", page("chrome://extensions", "about:addons")),
+                    None,
+                ]);
+            } else if ["code", "cursor", "discord", "slack", "windowsterminal", "obsidian", "spotify", "claude"].contains(&exe.as_str()) {
+                v.extend([key(g::SETTINGS, "Settings…", "Ctrl+Comma"), None]);
+            }
+            v.extend(items(st, monitor, &Menu::App(id.clone())));
+            v
+        }
+        Menu::Doc => {
+            let exe = st.front_exe();
+            let (web, files) = (browser(&exe), exe == "explorer");
+            let mut v = vec![];
+            if web || files || exe == "notepad" || exe == "windowsterminal" {
+                v.push(key(g::ADD, "New Tab", if exe == "windowsterminal" { "Ctrl+Shift+T" } else { "Ctrl+T" }));
+            }
+            v.push(key(g::WINDOW, if web || files { "New Window" } else { "New" }, "Ctrl+N"));
+            if web {
+                v.push(key(g::HIDE, "New Private Window", if ["firefox", "librewolf", "zen", "waterfox"].contains(&exe.as_str()) { "Ctrl+Shift+P" } else { "Ctrl+Shift+N" }));
+            }
+            if files {
+                v.push(key(g::FOLDER, "New Folder", "Ctrl+Shift+N"));
+            } else {
+                v.extend([key(g::FOLDER, "Open…", "Ctrl+O"), None, key(g::DOWNLOAD, "Save…", "Ctrl+S"), key(g::FILE, "Print…", "Ctrl+P")]);
+            }
+            v.push(None);
+            if web || files {
+                v.push(key(g::CLOSE, "Close Tab", "Ctrl+W"));
+            }
+            v.push(key(g::CLOSE, "Close Window", "Alt+F4"));
+            v
+        }
+        Menu::Edit => vec![
+            key(NONE, "Undo", "Ctrl+Z"),
+            key(NONE, "Redo", "Ctrl+Y"),
+            None,
+            key(NONE, "Cut", "Ctrl+X"),
+            key(g::COPY, "Copy", "Ctrl+C"),
+            key(g::PASTE, "Paste", "Ctrl+V"),
+            key(NONE, "Select All", "Ctrl+A"),
+            None,
+            key(g::SEARCH, "Find…", "Ctrl+F"),
+        ],
+        Menu::History => vec![
+            key(g::BACK, "Back", "Alt+Left"),
+            key(g::RIGHT, "Forward", "Alt+Right"),
+            key(g::REFRESH, "Reload This Page", "Ctrl+R"),
+            None,
+            key(g::RESTART, "Reopen Closed Tab", "Ctrl+Shift+T"),
+            key(g::CLOCK, "Show Full History", "Ctrl+H"),
+        ],
+        Menu::Bookmarks => vec![key(g::ADD, "Bookmark This Page…", "Ctrl+D"), key(g::STASH, "Show All Bookmarks", "Ctrl+Shift+O")],
         Menu::Go => {
             let to = |glyph, name, place: &str| i(glyph, name, Act::Url(format!("shell:{place}")));
             vec![
@@ -139,6 +209,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let flip = |on: bool, name, f: fn(&mut smooth_core::config::Config)| i(if on { g::CHECK } else { NONE }, name, Act::Set(std::rc::Rc::new(f)));
             use smooth_core::config::Hide;
             vec![
+                key(g::ADD, "Zoom In", "Ctrl+Plus"),
+                key(NONE, "Zoom Out", "Ctrl+Minus"),
+                key(NONE, "Actual Size", "Ctrl+0"),
+                key(g::SCREEN, "Full Screen", "F11"),
+                None,
                 i(g::SCREEN, tr("Show desktop"), Act::ShowDesktop),
                 i(g::STASH, tr("Clipboard"), Act::Open(What::Clips)),
                 i(g::BELL, "Notification Centre", Act::Open(What::Home)),
@@ -207,10 +282,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     }
 }
 
+fn shown(keys: &str) -> String {
+    keys.replace("Comma", ",").replace("Plus", "+").replace("Minus", "−").replace("Left", "←").replace("Right", "→")
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
-    let w = w.fold(120.0, f32::max).min(320.0);
+    let keys = v.iter().flatten().filter(|i| !i.keys.is_empty()).map(|i| sh.measure(&shown(i.keys), 12.0, 400, None).0 + 26.0).fold(0.0, f32::max);
+    let w = w.fold(120.0, f32::max).min(320.0) + keys;
     (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
 }
 
@@ -236,6 +316,11 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);
+        if !i.keys.is_empty() {
+            let keys = shown(i.keys);
+            let w = ui.p.measure(&keys, 12.0, 400) + 4.0;
+            ui.right(&keys, q.cut_right(w), 12.0, 400, c.faint);
+        }
         ui.text(&i.label, q, 13.0, 400, col);
     }
 }

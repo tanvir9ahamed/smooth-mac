@@ -1,7 +1,8 @@
 //! Quick settings: what the status island grows into.
-use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
+use super::bar::{battery_glyph, net_glyph, percent, speed, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::config::{Theme, Tile};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
@@ -55,9 +56,10 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 3.0 * 66.0 + 2.0 * 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            PAD * 2.0 + wide_height(st) + sliders * 48.0 + small_height(st) + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Network => PAD * 2.0 + 48.0 + 100.0 + 64.0 + 168.0 + 10.0 + 36.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
@@ -79,6 +81,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
                 ui.out.body = Some((a, n as f32 * 46.0));
             }
         }
+        Quick::Network => network(ui, a),
         Quick::Wifi => wifi(ui, a),
         Quick::Bluetooth => bluetooth(ui, a),
         Quick::Sound => {
@@ -143,51 +146,159 @@ pub fn mode_name(m: Mode) -> &'static str {
     }
 }
 
+/// The tiles that are wanted and make sense on this computer.
+fn chosen(st: &State, wide: bool) -> Vec<Tile> {
+    let n = &st.net;
+    let here = |t: &Tile| match t {
+        Tile::Ethernet => n.ethernet.is_some(),
+        // Without a radio it stands for the network in general, unless the cable has a tile already.
+        Tile::Wifi => n.wifi.is_some() || n.ethernet.is_none(),
+        _ => true,
+    };
+    st.cfg.home.tiles.iter().copied().filter(|t| t.wide() == wide && here(t)).collect()
+}
+fn small_height(st: &State) -> f32 {
+    let rows = chosen(st, false).len().div_ceil(4) as f32;
+    let h = if rows > 0.0 { rows * 74.0 + 4.0 } else { 0.0 };
+    // The mixer needs some room of its own.
+    if st.mixer {
+        h.max(152.0)
+    } else {
+        h
+    }
+}
+fn wide_height(st: &State) -> f32 {
+    let rows = chosen(st, true).len().div_ceil(2) as f32;
+    if rows > 0.0 {
+        rows * 70.0 + 4.0
+    } else {
+        0.0
+    }
+}
+
+fn big(ui: &mut Ui, r: Rect, t: Tile) {
+    let st = ui.st;
+    let n = &st.net;
+    let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
+    let to = |q| Act::Open(What::Quick(q));
+    match t {
+        Tile::Wifi => match n.wifi {
+            Some(on) => {
+                let sub = if !on {
+                    tr("Off")
+                } else if n.wireless {
+                    name
+                } else {
+                    tr("Not connected")
+                };
+                let glyph = if on && n.wireless { net_glyph(st) } else { g::WIFI[if on { 4 } else { 0 }] };
+                wide(ui, r, glyph, "Wi-Fi", sub, on, Act::Wifi(!on), Some(to(Quick::Wifi)))
+            }
+            None => wide(ui, r, net_glyph(st), tr("Network"), name, n.online, to(Quick::Network), Some(to(Quick::Network))),
+        },
+        Tile::Ethernet => {
+            let Some(e) = &n.ethernet else { return };
+            let sub = match e {
+                _ if !e.on => tr("Off"),
+                _ if e.linked && !n.wireless => name,
+                _ if e.linked => tr("Connected"),
+                _ => "No cable",
+            };
+            wide(ui, r, g::ETHERNET, "Ethernet", sub, e.on, Act::Ethernet(e.name.clone(), !e.on), Some(to(Quick::Network)))
+        }
+        Tile::Speed => wide(ui, r, g::NETWORK, tr("Network"), &format!("↓ {}", speed(st.stats.down)), n.online, to(Quick::Network), Some(to(Quick::Network))),
+        Tile::Bluetooth => {
+            let bt = n.bluetooth.unwrap_or(false);
+            let sub = match n.devices.iter().find(|d| d.connected) {
+                _ if n.bluetooth.is_none() => tr("Not available"),
+                _ if !bt => tr("Off"),
+                Some(d) => &d.name,
+                None => tr("On"),
+            };
+            wide(ui, r, g::BLUETOOTH, "Bluetooth", sub, bt, Act::Bluetooth(!bt), n.bluetooth.map(|_| to(Quick::Bluetooth)))
+        }
+        Tile::Sound => {
+            let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
+            let glyph = if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER };
+            wide(ui, r, glyph, tr("Sound"), out.map_or(tr("No output"), |d| &d.name), !st.sound.muted && out.is_some(), Act::Mute, Some(to(Quick::Sound)))
+        }
+        _ => {
+            let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
+            let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
+            wide(ui, r, if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, to(Quick::Power), Some(to(Quick::Power)))
+        }
+    }
+}
+
+/// How fast, and who this computer is on the network.
+fn network(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    head(ui, &mut a, tr("Network"), None);
+    let r = a.cut_top(92.0);
+    a.cut_top(8.0);
+    ui.card(r);
+    let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
+    for (down, col) in [(true, c.accent), (false, c.good)] {
+        let mut h: Vec<f32> = st.traffic.iter().map(|t| if down { t.0 } else { t.1 } / peak).collect();
+        while h.len() < 60 {
+            h.insert(0, 0.0);
+        }
+        ui.p.chart(r.inset(12.0, 12.0), &h, 2.0, col, down);
+    }
+    for (r, (l, v, col)) in a.cut_top(56.0).columns(2, 8.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+        ui.card(r);
+        ui.p.circle(r.x + 16.0, r.y + 18.0, 4.0, col);
+        ui.text(l, rect(r.x + 27.0, r.y + 9.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
+        ui.text(&speed(v), rect(r.x + 14.0, r.y + 28.0, r.w - 20.0, 20.0), 14.5, 600, c.text);
+    }
+    a.cut_top(8.0);
+    let (n, p) = (&st.net, st.provider.as_ref());
+    let wait = if n.online { "Looking…" } else { tr("Not connected") };
+    let kind = if n.name.is_empty() {
+        ""
+    } else if n.wireless {
+        "Wi-Fi"
+    } else {
+        "Ethernet"
+    };
+    let rows = [
+        ("Connection", if n.name.is_empty() { tr("Not connected").to_string() } else { format!("{} · {kind}", n.name) }, false),
+        ("Local IP", n.address.clone(), true),
+        ("Public IP", p.map_or(wait.into(), |p| p.address.clone()), p.is_some()),
+        ("ISP", p.map_or(wait.into(), |p| p.name.clone()), p.is_some()),
+        ("Location", p.map_or(wait.into(), |p| p.place.clone()), false),
+    ];
+    let card = a.cut_top(rows.len() as f32 * 32.0 + 8.0);
+    ui.card(card);
+    let mut q = card.inset(0.0, 4.0);
+    for (l, v, copy) in rows {
+        let r = q.cut_top(32.0);
+        if copy && !v.is_empty() {
+            let s = ui.spot(r.inset(4.0, 0.0), &format!("{l}: {v}"), 10.0, Act::Copy(v.clone()));
+            s.tip = Some(tr("Copy").into());
+        }
+        let mut t = r.inset(14.0, 0.0);
+        ui.text(l, t.cut_left(92.0), 12.5, 400, c.dim);
+        ui.right(&v, t, 12.5, 600, c.text);
+    }
+    a.cut_top(10.0);
+    ui.button(a.cut_top(36.0), None, tr("Network settings"), Kind::Normal, Act::Url("ms-settings:network".into()));
+}
+
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let n = &st.net;
-    let row = a.cut_top(62.0).columns(2, 8.0);
-    let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
-    match n.wifi {
-        Some(on) if n.wireless || n.name.is_empty() => {
-            wide(ui, row[0], if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(Act::Open(What::Quick(Quick::Wifi))))
+    let tiles = chosen(st, true);
+    for pair in tiles.chunks(2) {
+        let row = a.cut_top(62.0);
+        a.cut_top(8.0);
+        // One that is left over takes the whole row.
+        for (t, r) in pair.iter().zip(row.columns(pair.len(), 8.0)) {
+            big(ui, r, *t);
         }
-        w => wide(
-            ui,
-            row[0],
-            net_glyph(st),
-            tr("Network"),
-            name,
-            n.online,
-            if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Url("ms-settings:network".into()) },
-            w.map(|_| Act::Open(What::Quick(Quick::Wifi))),
-        ),
     }
-    let bt = n.bluetooth.unwrap_or(false);
-    let sub = match n.devices.iter().find(|d| d.connected) {
-        _ if n.bluetooth.is_none() => tr("Not available"),
-        _ if !bt => tr("Off"),
-        Some(d) => &d.name,
-        None => tr("On"),
-    };
-    wide(ui, row[1], g::BLUETOOTH, "Bluetooth", sub, bt, Act::Bluetooth(!bt), n.bluetooth.map(|_| Act::Open(What::Quick(Quick::Bluetooth))));
-    a.cut_top(8.0);
-    let row = a.cut_top(62.0).columns(2, 8.0);
-    let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
-    wide(
-        ui,
-        row[0],
-        if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER },
-        tr("Sound"),
-        out.map_or(tr("No output"), |d| &d.name),
-        !st.sound.muted && out.is_some(),
-        Act::Mute,
-        Some(Act::Open(What::Quick(Quick::Sound))),
-    );
-    let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
-    let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
-    wide(ui, row[1], if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
-    a.cut_top(12.0);
+    if !tiles.is_empty() {
+        a.cut_top(4.0);
+    }
     if let Some(s) = brightness(st, ui.ctx) {
         ui.slider(a.cut_top(38.0), s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
         a.cut_top(10.0);
@@ -204,7 +315,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     toggle.tip = Some(label.into());
 
     // Use the tile area so the volume control and the tray stay under the pointer.
-    let mut tiles = a.cut_top(152.0);
+    let mut tiles = a.cut_top(small_height(st));
     if st.mixer {
         ui.text(label, tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         tiles.cut_bottom(12.0);
@@ -229,6 +340,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let mut foot = a.cut_top(36.0);
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    ui.icon_button(foot.cut_right(36.0), g::EDIT, "Edit tiles", Act::Open(What::Settings(Page::Home)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
@@ -245,31 +357,52 @@ fn main(ui: &mut Ui, mut a: Rect) {
 fn shortcuts(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
-    let tiles: [(char, &str, Option<bool>, Act); 12] = [
-        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
-        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-        (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
-            let dark = c.dark;
-            Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
-        }),
-        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
-        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
-        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
-        (g::RECORD, "Record", None, Act::Record),
-        (g::STASH, tr("Clipboard"), None, Act::Open(What::Clips)),
-        (g::BRUSH, tr("Wallpaper"), None, Act::Open(What::Widget(smooth_core::config::Island::Wallpaper))),
-        (g::SCREEN, "Displays", None, Act::Open(What::Settings(if st.cfg.mac.on { Page::Displays } else { Page::Bar }))),
-    ];
-    let mut it = tiles.into_iter();
-    for _ in 0..3 {
-        for r in a.cut_top(66.0).columns(4, 8.0) {
-            if let Some((gl, l, on, act)) = it.next() {
-                small(ui, r, gl, l, on, act);
-            }
+    let link = |u: &str| Act::Url(u.into());
+    for row in chosen(st, false).chunks(4) {
+        for (t, r) in row.iter().zip(a.cut_top(66.0).columns(4, 8.0)) {
+            let (glyph, on, act) = match t {
+                Tile::Quiet => (g::BELL, Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+                Tile::Focus => (g::FOCUS, Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
+                Tile::Dark => {
+                    let dark = c.dark;
+                    (g::BRUSH, Some(dark), Act::Set(Rc::new(move |c| c.look.theme = if dark { Theme::Light } else { Theme::Dark })))
+                }
+                Tile::Screenshot => (g::PICTURE, None, link("ms-screenclip:")),
+                Tile::Picker => (g::PICKER, None, Act::ColorPicker),
+                Tile::NightLight => (g::NIGHT, None, link("ms-settings:nightlight")),
+                Tile::Cast => (g::CAST, None, link("ms-settings-connectabledevices:devicediscovery")),
+                Tile::Accessibility => (g::ACCESS, None, link("ms-settings:easeofaccess")),
+                Tile::Record => (g::RECORD, None, Act::Record),
+                Tile::Clipboard => (g::STASH, None, Act::Open(What::Clips)),
+                Tile::Wallpaper => (g::BRUSH, None, Act::Open(What::Widget(smooth_core::config::Island::Wallpaper))),
+                _ => (g::SCREEN, None, Act::Open(What::Settings(if st.cfg.mac.on { Page::Displays } else { Page::Bar }))),
+            };
+            let name = if *t == Tile::Dark && !c.dark { tr("Light") } else { tile_name(*t) };
+            small(ui, r, glyph, name, on, act);
         }
         a.cut_top(8.0);
+    }
+}
+pub fn tile_name(t: Tile) -> &'static str {
+    match t {
+        Tile::Wifi => "Wi-Fi",
+        Tile::Ethernet => "Ethernet",
+        Tile::Bluetooth => "Bluetooth",
+        Tile::Sound => tr("Sound"),
+        Tile::Power => tr("Power"),
+        Tile::Speed => "Network speed",
+        Tile::Quiet => tr("Quiet"),
+        Tile::Focus => tr("Focus"),
+        Tile::Dark => tr("Dark"),
+        Tile::Screenshot => tr("Screenshot"),
+        Tile::Picker => tr("Colour picker"),
+        Tile::NightLight => tr("Night light"),
+        Tile::Cast => tr("Cast"),
+        Tile::Accessibility => tr("Accessibility"),
+        Tile::Record => "Record",
+        Tile::Clipboard => tr("Clipboard"),
+        Tile::Wallpaper => tr("Wallpaper"),
+        Tile::Displays => "Displays",
     }
 }
 
