@@ -8,7 +8,7 @@ use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::Edge;
+use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
@@ -40,9 +40,6 @@ fn strip(i: i32, total: f32, k: f32) -> (f32, f32) {
 fn tile(k: f32) -> f32 {
     (TILE * k).round() / k
 }
-/// How much an icon grows right under the pointer.
-const GROWTH: f32 = 1.4;
-
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
     rect(x, y, (r.right() * k).round() - x, (r.bottom() * k).round() - y)
@@ -497,7 +494,7 @@ impl Page {
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
+                            cx.lens.attach(&holder.cast()?, 92.0 * k * (cx.st.cfg.icon_size() / 32.0).max(1.0), cx.st.cfg.zoom())?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -538,7 +535,7 @@ impl Page {
 
     /// The side of a picture that is towards the edge of the screen.
     fn ground(&self, cx: &Cx, h: f32) -> f32 {
-        if cx.st.cfg.bar.edge == Edge::Bottom {
+        if cx.st.cfg.edge_of(Island::Apps) == Edge::Bottom {
             h
         } else {
             0.0
@@ -547,7 +544,7 @@ impl Page {
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
-        let up = if cx.st.cfg.bar.edge == Edge::Bottom { cx.scale } else { -cx.scale };
+        let up = if cx.st.cfg.edge_of(Island::Apps) == Edge::Bottom { cx.scale } else { -cx.scale };
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
@@ -561,7 +558,7 @@ impl Page {
     }
     /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
     pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
-        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
+        let down = if cx.st.cfg.edge_of(Island::Apps) == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
         for l in self.sprites.values().filter(|l| l.sprite.magnify) {
             let Some((_, p)) = &l.pic else { continue };
             let far = (l.sprite.r.cx() - x).abs();

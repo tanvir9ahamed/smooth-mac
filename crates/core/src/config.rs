@@ -105,6 +105,8 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    /// The strip along the top in Mac mode. Never part of the user's own order.
+    MenuBar,
 }
 
 impl Island {
@@ -122,10 +124,11 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::MenuBar,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status)
+        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::MenuBar)
     }
 }
 
@@ -135,6 +138,7 @@ pub struct Config {
     pub general: General,
     pub look: Look,
     pub bar: Bar,
+    pub mac: Mac,
     pub home: Home,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
@@ -227,6 +231,62 @@ impl Bar {
     pub const ICON_SIZE_MAX: f32 = 32.0;
 }
 
+/// A menu bar along the top and a Dock at the bottom of every screen. While it is on, it takes the place of the
+/// islands; their own settings are kept for when it is switched off again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mac {
+    pub on: bool,
+    /// Size of the icons in the Dock.
+    pub dock_size: f32,
+    /// How many times larger the icon under the pointer gets.
+    pub dock_zoom: f32,
+    pub launchpad: bool,
+    pub settings: bool,
+    pub downloads: bool,
+    pub trash: bool,
+    /// Dots under the apps that are open.
+    pub dots: bool,
+    /// Names of menus next to the name of the app.
+    pub menus: bool,
+    pub show_weather: bool,
+    pub show_load: bool,
+    pub show_music: bool,
+    pub show_tray: bool,
+    pub show_volume: bool,
+    pub show_percent: bool,
+    pub show_search: bool,
+    pub show_date: bool,
+}
+impl Mac {
+    pub const DOCK_MIN: f32 = 32.0;
+    pub const DOCK_MAX: f32 = 72.0;
+    pub const ZOOM_MAX: f32 = 2.0;
+}
+impl Default for Mac {
+    fn default() -> Self {
+        Self {
+            on: false,
+            dock_size: 48.0,
+            dock_zoom: 1.5,
+            launchpad: true,
+            settings: true,
+            downloads: true,
+            trash: true,
+            dots: true,
+            menus: true,
+            show_weather: true,
+            show_load: false,
+            show_music: true,
+            show_tray: true,
+            show_volume: true,
+            show_percent: true,
+            show_search: true,
+            show_date: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
@@ -316,7 +376,8 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
-            updates: true,
+            // This is a build of one's own: the official program would take its place, without Mac mode.
+            updates: false,
         }
     }
 }
@@ -428,6 +489,7 @@ impl Config {
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
+            mac: section(&t, "mac"),
             home: section(&t, "home"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
@@ -439,6 +501,36 @@ impl Config {
         c.repair();
         c
     }
+    /// The edge of the screen an island belongs to.
+    pub fn edge_of(&self, i: Island) -> Edge {
+        match (self.mac.on, i) {
+            (false, _) => self.bar.edge,
+            (true, Island::Apps) => Edge::Bottom,
+            (true, _) => Edge::Top,
+        }
+    }
+    /// Do panels open beside the bar instead of growing out of it?
+    pub fn floats(&self) -> bool {
+        self.mac.on || self.bar.floating_panels
+    }
+    pub fn icon_size(&self) -> f32 {
+        if self.mac.on {
+            self.mac.dock_size
+        } else {
+            self.bar.icon_size
+        }
+    }
+    /// How much an icon grows right under the pointer.
+    pub fn zoom(&self) -> f32 {
+        if self.mac.on {
+            self.mac.dock_zoom
+        } else {
+            1.4
+        }
+    }
+    pub fn on_every_screen(&self) -> bool {
+        self.mac.on || self.bar.all_screens
+    }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
@@ -449,7 +541,10 @@ impl Config {
             self.general.language = crate::i18n::AUTO.into();
         }
         let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| seen.insert(*i));
+        self.bar.order.retain(|i| *i != Island::MenuBar && seen.insert(*i));
+        let within = |v: f32, a: f32, b: f32, or: f32| if v.is_finite() { v.clamp(a, b) } else { or };
+        self.mac.dock_size = within(self.mac.dock_size, Mac::DOCK_MIN, Mac::DOCK_MAX, 48.0).round();
+        self.mac.dock_zoom = within(self.mac.dock_zoom, 1.0, Mac::ZOOM_MAX, 1.5);
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -551,6 +646,19 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn mac_mode_leaves_the_other_settings_alone() {
+        let mut c = Config::parse("[bar]\nedge = \"top\"\nall_screens = false\norder = [\"menu-bar\", \"status\"]\n[mac]\ndock_size = 500.0\ndock_zoom = 0.1\n");
+        assert!(!c.mac.on && !c.bar.order.contains(&Island::MenuBar));
+        assert_eq!((c.mac.dock_size, c.mac.dock_zoom), (Mac::DOCK_MAX, 1.0));
+        let before = c.bar.clone();
+        assert_eq!((c.edge_of(Island::Apps), c.floats(), c.on_every_screen()), (Edge::Top, false, false));
+        c.mac.on = true;
+        assert_eq!((c.edge_of(Island::Apps), c.edge_of(Island::MenuBar)), (Edge::Bottom, Edge::Top));
+        assert!(c.floats() && c.on_every_screen());
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        assert_eq!(c.bar, before);
     }
     #[test]
     fn values_are_clamped() {

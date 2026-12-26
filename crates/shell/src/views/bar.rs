@@ -4,7 +4,7 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
@@ -54,8 +54,35 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
 }
 
+/// The place of one app on the bar, or in the Dock.
+pub fn slot(st: &State) -> f32 {
+    if st.cfg.mac.on {
+        st.cfg.mac.dock_size + 10.0
+    } else {
+        SLOT
+    }
+}
+pub fn dock_height(st: &State) -> f32 {
+    st.cfg.mac.dock_size + 22.0
+}
+/// The space of everything in the Dock that is not an app.
+pub fn dock_extras(st: &State) -> f32 {
+    let m = &st.cfg.mac;
+    [m.launchpad, m.settings, m.downloads, m.trash].iter().filter(|x| **x).count() as f32 * slot(st) + DIVIDER
+}
+const DIVIDER: f32 = 14.0;
+/// In Mac mode the pill comes out only to tell something, the way notifications do there.
+pub fn speaks(st: &State) -> bool {
+    matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume)
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = match i {
+        Island::MenuBar => return (ctx.w, crate::layout::MENU_H),
+        Island::Pill => pill_height(st),
+        Island::Apps if st.cfg.mac.on => dock_height(st),
+        _ => H,
+    };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
@@ -140,7 +167,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray => None,
+        Island::Status | Island::Apps | Island::Tray | Island::MenuBar => None,
     }
 }
 
@@ -265,7 +292,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let day = Date::of(st.now);
     match i {
         Island::Pill => return pill(f, st),
+        Island::Apps if st.cfg.mac.on => return dock(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
+        Island::MenuBar => return menu_bar(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
@@ -514,6 +543,214 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     f.gap(5.0);
+}
+
+/// The Dock: Launchpad, the apps, and behind a line the places that are always there.
+fn dock(f: &mut Flow, st: &State, ctx: Ctx) {
+    let c = f.c;
+    let (m, icon, slot) = (&st.cfg.mac, st.cfg.icon_size(), slot(st));
+    let place = |r: Rect| rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
+    // The ones of our own look like any other icon.
+    let own = |f: &mut Flow, key: &str, glyph: char, col: Color, name: &str, act: Act, alt: Act| {
+        f.add(slot, |ui, r| {
+            let s = ui.spot(r.center(slot - 4.0, r.h - 10.0), name, 13.0, act);
+            (s.tip, s.pic, s.alt) = (Some(name.into()), Some(key.into()), alt);
+            ui.out.sprites.push(Sprite { key: key.into(), r: place(r), draw: Drawn::Tile(glyph, col), magnify: true });
+        })
+    };
+    let bar_menu = || Act::Open(What::Menu(Menu::Bar));
+    f.gap(9.0);
+    if m.launchpad {
+        own(f, START, g::APPS, rgb(0x5b6cf0), "Launchpad", Act::Toggle(What::Start), Act::Open(What::Menu(Menu::Power)));
+    }
+    if m.settings {
+        own(f, "settings:", g::SETTINGS, rgb(0x7d8088), "System Settings", Act::Toggle(What::Settings(Page::General)), bar_menu());
+    }
+    let tasks = st.tasks_on(ctx.monitor);
+    let n = tasks.len().min(ctx.apps);
+    for t in &tasks[..n] {
+        f.add(slot, |ui, r| {
+            let name = app_spot(ui, t, r.center(slot - 4.0, r.h - 10.0));
+            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
+            let draw = ui.st.icon(key).map_or(Drawn::Letter(name), |b| Drawn::Icon(b, 1.0));
+            ui.out.sprites.push(Sprite { key: t.id.clone(), r: place(r), draw, magnify: true });
+            if m.dots && !t.windows.is_empty() {
+                let col = if st.alert(t) { c.warn } else { c.text.alpha(0.75) };
+                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - 2.0, r.bottom() - 6.5, 4.0, 4.0), draw: Drawn::Dot(col), magnify: false });
+            }
+        });
+    }
+    if n < tasks.len() {
+        f.add(slot, |ui, r| {
+            let alert = tasks[n..].iter().any(|t| st.alert(t));
+            ui.p.icon(g::MORE, r, 18.0, if alert { c.warn } else { c.dim });
+            ui.spot(r.center(slot - 4.0, r.h - 10.0), tr("More apps"), 13.0, Act::Toggle(What::Widget(Island::Apps)));
+        });
+    }
+    if m.downloads || m.trash {
+        f.add(DIVIDER, |ui, r| ui.p.fill(r.center(1.0, r.h - 26.0), 0.5, c.text.alpha(0.22)));
+    }
+    if m.downloads {
+        own(f, "downloads:", g::DOWNLOAD, rgb(0x2f9bea), "Downloads", Act::Url("shell:Downloads".into()), bar_menu());
+    }
+    if m.trash {
+        own(f, "trash:", g::DELETE, rgb(0x9aa0aa), "Trash", Act::Url("shell:RecycleBinFolder".into()), bar_menu());
+    }
+    f.gap(9.0);
+}
+
+/// The clickable place of an app. Returns its name.
+fn app_spot(ui: &mut Ui, t: &smooth_core::tasks::Task, at: Rect) -> String {
+    let name = ui.st.app_name(&t.id);
+    let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
+    let s = ui.spot(at, &format!("{name}{open}"), 13.0, Act::App(t.id.clone()));
+    s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
+    s.tip = Some(name.clone());
+    s.drag = Some(t.id.clone());
+    s.pic = s.drag.clone();
+    name
+}
+
+/// The app in front, if it has a button of its own.
+fn front(st: &State) -> Option<&str> {
+    st.owner.get(&st.active).map(|s| s.as_str())
+}
+
+/// One entry: `draw` says how wide it is, and the clickable place goes around it.
+fn entry(f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)) {
+    let from = f.x;
+    f.gap(8.0);
+    draw(f);
+    f.gap(8.0);
+    let r = rect(from, 3.0, f.x - from, f.h - 6.0);
+    if let Some(ui) = &mut f.ui {
+        let s = ui.spot(r, label, 6.0, act);
+        (s.alt, s.detail) = (Act::Open(What::Menu(Menu::Bar)), detail);
+    }
+}
+
+/// The menu bar: names on the left, small things on the right, the clock at the end.
+fn menu_bar(f: &mut Flow, st: &State, ctx: Ctx) {
+    let c = f.c;
+    let menu = |m: Menu| Act::Open(What::Menu(m));
+    f.gap(8.0);
+    entry(f, smooth_core::APP, String::new(), menu(Menu::Mark), &mut |f| f.add(15.0, |ui, r| super::welcome::mark(ui, r.center(15.0, 15.0))));
+    match front(st) {
+        Some(id) => {
+            let name: String = st.app_name(id).chars().take(32).collect();
+            entry(f, &name, String::new(), menu(Menu::App(id.into())), &mut |f| f.text(&name, 13.0, 600, c.text));
+            if st.cfg.mac.menus {
+                entry(f, "Window", String::new(), Act::Windows(id.into()), &mut |f| f.text("Window", 13.0, 400, c.text));
+            }
+        }
+        None => entry(f, "Desktop", String::new(), menu(Menu::Go), &mut |f| f.text("Desktop", 13.0, 600, c.text)),
+    }
+    if st.cfg.mac.menus {
+        for (name, m) in [("Go", Menu::Go), ("View", Menu::View)] {
+            entry(f, name, String::new(), menu(m), &mut |f| f.text(name, 13.0, 400, c.text));
+        }
+    }
+
+    // Those that matter least go first when it gets tight.
+    let left = f.x + 16.0;
+    let mut out = 0;
+    loop {
+        let mut dry = Flow { ui: None, sh: f.sh, c, x: 0.0, h: f.h };
+        extras(&mut dry, st, out);
+        if left + dry.x + 6.0 <= ctx.w || out == 4 {
+            f.x = (ctx.w - dry.x - 6.0).floor();
+            break;
+        }
+        out += 1;
+    }
+    extras(f, st, out);
+}
+/// The right part of the menu bar, without the first `out` groups.
+fn extras(f: &mut Flow, st: &State, out: usize) {
+    let (c, m) = (f.c, &st.cfg.mac);
+    if m.show_load && out < 1 {
+        let s = &st.stats;
+        let used = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+        for (glyph, v, i) in [(g::CPU, s.cpu, Island::Cpu), (g::MEMORY, used, Island::Memory)] {
+            entry(f, super::settings::island_name(i), percent(v), Act::Toggle(What::Widget(i)), &mut |f| {
+                f.icon(glyph, 13.0, c.text);
+                f.gap(5.0);
+                f.sized(&percent(v), "88%", 12.5, 400, c.text);
+            });
+        }
+    }
+    if let Some(t) = st.track.as_ref().filter(|_| m.show_music && out < 2) {
+        let title: String = if t.title.chars().count() > 24 { t.title.chars().take(23).chain(['…']).collect() } else { t.title.clone() };
+        entry(f, tr("Music"), t.title.clone(), Act::Toggle(What::Home), &mut |f| {
+            f.icon(if t.playing { g::PLAY } else { g::PAUSE }, 11.0, music_color(st));
+            f.gap(5.0);
+            f.text(&title, 12.5, 400, c.text);
+        });
+    }
+    if let Some(t) = &st.timer {
+        let left = countdown(t.left().as_secs_f32().ceil() as i64);
+        entry(f, tr("Timer"), left.clone(), Act::Toggle(What::Home), &mut |f| f.sized(&left, &countdown(t.total), 12.5, 600, c.accent));
+    }
+    if m.show_tray && out < 3 {
+        for i in pinned_tray(st).take(8) {
+            f.add(28.0, |ui, r| super::quick::tray_icon(ui, i, r.center(24.0, 24.0)));
+        }
+    }
+    if let Some(w) = st.weather.as_ref().filter(|_| m.show_weather && out < 4) {
+        entry(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+            f.text(sky_glyph(w.sky, w.day), 12.5, 400, c.text);
+            f.gap(4.0);
+            f.text(&degrees(st, w.temp), 12.5, 400, c.text);
+        });
+    }
+    let settings = |p| Act::Toggle(What::Quick(p));
+    if !st.in_use.microphone.is_empty() || !st.in_use.camera.is_empty() {
+        entry(f, tr("Privacy"), String::new(), Act::Open(What::Settings(Page::Privacy)), &mut |f| {
+            if !st.in_use.microphone.is_empty() {
+                f.icon(g::MIC, 12.0, c.warn);
+            }
+            if !st.in_use.camera.is_empty() {
+                f.icon(g::CAMERA, 12.0, c.good);
+            }
+        });
+    }
+    if let Some(b) = &st.battery {
+        entry(f, "Battery", smooth_core::i18n::percent(b.percent), settings(Quick::Power), &mut |f| {
+            if m.show_percent {
+                f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.text);
+                f.gap(5.0);
+            }
+            f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+        });
+    }
+    if m.show_volume {
+        entry(f, tr("Sound"), percent(st.sound.volume), settings(Quick::Sound), &mut |f| f.icon(volume_glyph(st), 14.0, if st.sound.muted { c.dim } else { c.text }));
+    }
+    let net = if st.net.name.is_empty() { tr("Not connected").to_string() } else { st.net.name.clone() };
+    let to = if st.net.wifi.is_some() { settings(Quick::Wifi) } else { settings(Quick::Main) };
+    entry(f, tr("Network"), net, to, &mut |f| f.icon(net_glyph(st), 14.0, if st.net.online { c.text } else { c.dim }));
+    if m.show_search {
+        entry(f, "Spotlight", String::new(), Act::Toggle(What::Start), &mut |f| f.icon(g::SEARCH, 13.0, c.text));
+    }
+    entry(f, "Control Centre", String::new(), settings(Quick::Main), &mut |f| {
+        // Two switches, one on and one off.
+        f.add(16.0, |ui, r| {
+            for (dy, on) in [(-3.7, true), (3.7, false)] {
+                let b = rect(r.x, r.cy() + dy - 2.9, r.w, 5.8);
+                ui.p.fill(b, 2.9, c.text.alpha(if on { 0.95 } else { 0.38 }));
+                ui.p.circle(if on { b.right() - 2.9 } else { b.x + 2.9 }, b.cy(), 1.9, if on { c.accent } else { c.text });
+            }
+        })
+    });
+    let day = Date::of(st.now);
+    let spoken = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
+    entry(f, tr("Home"), spoken, Act::Toggle(What::Home), &mut |f| {
+        if m.show_date {
+            f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.text);
+            f.gap(7.0);
+        }
+        f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.0, 400, c.text);
+    });
 }
 
 /// What an agent is up to.

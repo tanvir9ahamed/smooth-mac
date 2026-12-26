@@ -102,6 +102,54 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Mark => vec![
+            i(g::INFO, "About This PC", Act::Url("ms-settings:about".into())),
+            None,
+            i(g::SETTINGS, "System Settings…", Act::Open(What::Settings(Page::General))),
+            i(g::DOWNLOAD, "App Store…", Act::Url("ms-windows-store:".into())),
+            None,
+            i(g::STOP, "Force Quit…", Act::Url("taskmgr.exe".into())),
+            None,
+            i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
+            i(g::RESTART, "Restart…", Act::Session(Session::Restart)),
+            i(g::POWER, "Shut Down…", Act::Session(Session::ShutDown)),
+            None,
+            i(g::LOCK, "Lock Screen", Act::Session(Session::Lock)),
+            i(g::SIGN_OUT, "Log Out…", Act::Session(Session::SignOut)),
+            None,
+            i(g::CLOSE, "Quit Smooth", Act::Quit),
+        ],
+        Menu::Go => {
+            let to = |glyph, name, place: &str| i(glyph, name, Act::Url(format!("shell:{place}")));
+            vec![
+                to(g::STASH, "Recents", "Recent"),
+                to(g::FILE, "Documents", "Personal"),
+                to(g::SCREEN, "Desktop", "Desktop"),
+                to(g::DOWNLOAD, "Downloads", "Downloads"),
+                to(g::PICTURE, "Pictures", "My Pictures"),
+                to(g::HOME, "Home", "Profile"),
+                None,
+                to(g::MEMORY, "Computer", "MyComputerFolder"),
+                to(g::GLOBE, "Network", "NetworkPlacesFolder"),
+                i(g::APPS, "Applications", Act::Open(What::Start)),
+                to(g::DELETE, "Trash", "RecycleBinFolder"),
+            ]
+        }
+        Menu::View => {
+            let flip = |on: bool, name, f: fn(&mut smooth_core::config::Config)| i(if on { g::CHECK } else { NONE }, name, Act::Set(std::rc::Rc::new(f)));
+            use smooth_core::config::Hide;
+            vec![
+                i(g::SCREEN, tr("Show desktop"), Act::ShowDesktop),
+                i(g::STASH, tr("Clipboard"), Act::Open(What::Clips)),
+                i(g::BELL, "Notification Centre", Act::Open(What::Home)),
+                None,
+                flip(st.cfg.bar.magnify, "Dock Magnification", |c| c.bar.magnify ^= true),
+                flip(st.cfg.bar.hide == Hide::Always, "Hide Dock and Menu Bar", |c| c.bar.hide = if c.bar.hide == Hide::Always { Hide::Never } else { Hide::Always }),
+                flip(st.cfg.mac.show_load, "Processor and Memory", |c| c.mac.show_load ^= true),
+                None,
+                i(g::BRUSH, "Desktop & Dock Settings…", Act::Open(What::Settings(Page::Mac))),
+            ]
+        }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

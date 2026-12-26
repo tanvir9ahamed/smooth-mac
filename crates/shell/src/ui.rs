@@ -141,6 +141,8 @@ pub enum Drawn {
     Dot(Color),
     /// The mark of Start.
     Mark,
+    /// A glyph on a rounded tile, for what has no icon.
+    Tile(char, Color),
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -149,6 +151,7 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Tile(a, x), Drawn::Tile(b, y)) => a == b && x == y,
             _ => false,
         }
     }
@@ -274,6 +277,9 @@ impl<'a, 'p> Ui<'a, 'p> {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
         self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
+        if self.st.cfg.mac.on {
+            return self.p.circle(x, t.cy(), 10.0, Color::WHITE);
+        }
         self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
     }
     /// A thick slider with an icon inside.
@@ -400,11 +406,20 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
+/// A white glyph on a rounded tile, lit from above.
+pub fn tile(p: &Painter, r: Rect, glyph: char, col: Color) {
+    // Icons of apps leave a little space around them too.
+    let r = r.inset(r.w * 0.05, r.h * 0.05);
+    p.fill_gradient(r, r.h * 0.235, &[(0.0, col.mix(Color::WHITE, 0.22)), (1.0, col.mix(Color::BLACK, 0.12))], false);
+    p.icon(glyph, r, r.h * 0.54, Color::WHITE);
+}
+
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Tile(gl, col) => tile(p, r, *gl, *col),
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

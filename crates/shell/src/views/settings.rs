@@ -3,6 +3,7 @@ use super::bar::{limit, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::{rgb, Color};
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
@@ -17,8 +18,46 @@ const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 
+pub fn height(st: &State) -> f32 {
+    if st.cfg.mac.on {
+        H + 50.0
+    } else {
+        H
+    }
+}
+
+/// The names and colours a Mac has for them.
+fn mac_page(p: Page) -> (char, &'static str, Color) {
+    let (blue, grey, green, red, indigo) = (rgb(0x2f7cf6), rgb(0x7d8088), rgb(0x34b456), rgb(0xe8453c), rgb(0x5b5bd6));
+    match p {
+        Page::Wifi => (g::WIFI[4], "Wi-Fi", blue),
+        Page::Bluetooth => (g::BLUETOOTH, "Bluetooth", blue),
+        Page::Battery => (g::BATTERY[10], "Battery", green),
+        Page::General => (g::SETTINGS, "General", grey),
+        Page::Look => (g::BRUSH, "Appearance", rgb(0x2b2d33)),
+        Page::Mac => (g::APPS, "Desktop & Dock", rgb(0x2b2d33)),
+        Page::Bar => (g::HIDE, "Windows & Hiding", indigo),
+        Page::Displays => (g::SUN, "Displays", blue),
+        Page::Wallpaper => (g::PICTURE, "Wallpaper", rgb(0x2aa7c9)),
+        Page::Home => (g::HOME, "Control Centre", grey),
+        Page::Search => (g::SEARCH, "Spotlight", grey),
+        Page::Alerts => (g::BELL, "Notifications", red),
+        Page::Sound => (g::VOLUME[3], "Sound", rgb(0xe8447a)),
+        Page::Keys => (g::KEYBOARD, "Keyboard", grey),
+        Page::Feeds => (g::GLOBE, "Internet Accounts", blue),
+        Page::Ai => (g::BOLT, "AI Limits", rgb(0xd97a2b)),
+        Page::Privacy => (g::SHIELD, "Privacy & Security", blue),
+        Page::About => (g::INFO, "About", grey),
+    }
+}
+
 fn page(p: Page) -> (char, &'static str) {
     match p {
+        Page::Mac => (g::SCREEN, "Mac mode"),
+        Page::Wifi | Page::Bluetooth | Page::Sound | Page::Displays | Page::Battery | Page::Wallpaper => {
+            let (glyph, name, _) = mac_page(p);
+            (glyph, name)
+        }
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
@@ -33,9 +72,55 @@ fn page(p: Page) -> (char, &'static str) {
     }
 }
 
+/// The sidebar of a Mac: three round buttons, who is using it, and the pages on coloured tiles.
+fn sidebar(ui: &mut Ui, mut nav: Rect, p: Page) {
+    let (st, c) = (ui.st, ui.c);
+    let lights = nav.cut_top(30.0);
+    for (i, col) in [rgb(0xff5f57), c.track, c.track].into_iter().enumerate() {
+        ui.p.circle(lights.x + 12.0 + i as f32 * 20.0, lights.y + 10.0, 6.0, col);
+    }
+    ui.spot(rect(lights.x + 3.0, lights.y + 1.0, 18.0, 18.0), tr("Close"), 9.0, Act::Close);
+
+    let me = nav.cut_top(46.0);
+    let name = if st.user.is_empty() { &st.cfg.general.name } else { &st.user };
+    let pic = rect(me.x + 6.0, me.cy() - 17.0, 34.0, 34.0);
+    ui.p.fill(pic, 17.0, c.accent);
+    let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
+    ui.center(&initial, pic, 15.0, 600, c.on_accent);
+    ui.text(name, rect(pic.right() + 9.0, me.y + 6.0, me.w - 52.0, 18.0), 13.0, 600, c.text);
+    ui.text("Windows account", rect(pic.right() + 9.0, me.y + 23.0, me.w - 52.0, 16.0), 11.0, 400, c.dim);
+    ui.spot(me, tr("Account settings"), 8.0, Act::Url("ms-settings:yourinfo".into()));
+
+    let has = |x: &Page| *x != Page::Battery || st.battery.is_some() || st.mode.is_some() || !st.plans.is_empty() || p == Page::Battery;
+    let gap = 9.0;
+    let count = Page::MAC.iter().flat_map(|v| v.iter()).filter(|x| has(x)).count() as f32;
+    let high = ((nav.h - gap * Page::MAC.len() as f32) / count).min(29.0);
+    for group in Page::MAC {
+        nav.cut_top(gap);
+        for x in group.iter().copied().filter(has) {
+            let r = nav.cut_top(high).inset(0.0, 0.5);
+            let on = x == p;
+            let (glyph, name, col) = mac_page(x);
+            if on {
+                ui.p.fill(r, 7.0, c.accent);
+            }
+            ui.spot(r, name, 7.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
+            tile(ui.p, rect(r.x + 8.0, r.cy() - 11.0, 22.0, 22.0), glyph, col);
+            ui.text(name, rect(r.x + 38.0, r.y, r.w - 44.0, r.h), 13.0, 400, if on { c.on_accent } else { c.text });
+        }
+    }
+}
+
 pub fn draw(ui: &mut Ui, p: Page) {
     let c = ui.c;
+    let mac = ui.st.cfg.mac.on;
     let mut a = ui.p.area();
+    if mac {
+        let side = a.cut_left(NAV + 8.0);
+        ui.p.fill(side.inset(8.0, 8.0), 20.0, c.well);
+        sidebar(ui, side.inset(16.0, 16.0), p);
+        return content(ui, a, p, mac_page(p).1);
+    }
     let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
     let mut top = nav.cut_top(46.0);
     top.cut_left(8.0);
@@ -60,10 +145,17 @@ pub fn draw(ui: &mut Ui, p: Page) {
         }
     }
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
+    content(ui, a, p, page(p).1);
+}
+
+fn content(ui: &mut Ui, a: Rect, p: Page, title: &str) {
+    let c = ui.c;
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
-    ui.text(page(p).1, head, 20.0, 600, c.text);
+    if !ui.st.cfg.mac.on {
+        ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    }
+    ui.text(title, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
     let h = {
@@ -100,7 +192,9 @@ impl List<'_, '_, '_> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        // A Mac keeps its rows close together.
+        let tight = if self.ui.st.cfg.mac.on { 2.0 } else { 0.0 };
+        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 } - 2.0 * tight).inset(0.0, 3.0 - tight);
         if self.dry {
             return None;
         }
@@ -192,13 +286,17 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::MenuBar => "Menu bar",
     }
 }
 
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
+    let mac = cfg.mac.on;
     match p {
+        Page::Mac => mac_rows(l),
+        Page::Wifi | Page::Bluetooth | Page::Sound | Page::Displays | Page::Battery | Page::Wallpaper => system(l, p),
         Page::General => {
             l.section(tr("Basics"));
             let all = smooth_core::i18n::locales();
@@ -239,16 +337,20 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section(tr("Position"));
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
-            l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
-            if cfg.bar.all_screens {
+            if !mac {
+                l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+                l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+            }
+            if cfg.on_every_screen() {
                 l.pick(
                     tr("Open apps"),
                     tr("On the bar of each screen"),
                     picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
                 );
             }
-            l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            if !mac {
+                l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            }
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the screen edge to bring it back"),
@@ -259,19 +361,23 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
-            l.section(tr("Islands"));
-            l.note(tr("Drag islands along the bar to arrange them."));
-            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
-                let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
-            }
-            if cfg.bar.order.contains(&Island::Disk) {
-                l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+            if !mac {
+                l.section(tr("Islands"));
+                l.note(tr("Drag islands along the bar to arrange them."));
+                l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+                for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+                    let on = cfg.bar.order.contains(&i);
+                    l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                }
+                if cfg.bar.order.contains(&Island::Disk) {
+                    l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+                }
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
-            if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
+            if mac {
+                l.button("Size and magnification of the Dock", "", "Desktop & Dock", Act::Open(What::Settings(Page::Mac)));
+            } else if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;
                 let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
                 let range = Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN;
@@ -482,6 +588,159 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
+        }
+    }
+}
+
+/// Everything about Mac mode.
+fn mac_rows(l: &mut List) {
+    let st = l.ui.st;
+    let (cfg, m) = (&st.cfg, &st.cfg.mac);
+    l.section("Mac mode");
+    l.toggle("Mac mode", "A menu bar at the top and a Dock at the bottom of every screen", m.on, |c| c.mac.on ^= true);
+    if !m.on {
+        l.note("Your islands stay as they are and come back when you switch this off.");
+        return;
+    }
+    l.section("Dock");
+    percent_slider(l, "Size", format!("{} px", m.dock_size as u32), (m.dock_size - Mac::DOCK_MIN) / (Mac::DOCK_MAX - Mac::DOCK_MIN), Slide::DockSize);
+    l.toggle("Magnification", "Icons grow under the pointer", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+    if cfg.bar.magnify {
+        percent_slider(l, "How much", format!("{:.1}×", m.dock_zoom), (m.dock_zoom - 1.0) / (Mac::ZOOM_MAX - 1.0), Slide::DockZoom);
+    }
+    l.pick("Hide the Dock and menu bar", "Touch the edge to show", picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always));
+    l.pick(
+        "Apps in the Dock",
+        "With more than one screen",
+        picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
+    );
+    l.toggle("Dots under open apps", "", m.dots, |c| c.mac.dots ^= true);
+    l.toggle("Names while pointing", "", cfg.bar.labels, |c| c.bar.labels ^= true);
+    l.toggle("Launchpad", "", m.launchpad, |c| c.mac.launchpad ^= true);
+    l.toggle("System Settings", "", m.settings, |c| c.mac.settings ^= true);
+    l.toggle("Downloads", "", m.downloads, |c| c.mac.downloads ^= true);
+    l.toggle("Trash", "Opens the Recycle Bin", m.trash, |c| c.mac.trash ^= true);
+    l.section("Menu bar");
+    l.toggle("Window, Go and View menus", "", m.menus, |c| c.mac.menus ^= true);
+    l.toggle("Weather", if cfg.weather.town.is_some() { "" } else { "Choose a town under Internet Accounts first" }, m.show_weather, |c| c.mac.show_weather ^= true);
+    l.toggle("Processor and memory", "", m.show_load, |c| c.mac.show_load ^= true);
+    l.toggle("Now Playing", "", m.show_music, |c| c.mac.show_music ^= true);
+    l.toggle("Pinned tray icons", "", m.show_tray, |c| c.mac.show_tray ^= true);
+    l.button("Which tray icons", "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+    l.toggle("Sound", "", m.show_volume, |c| c.mac.show_volume ^= true);
+    if st.battery.is_some() {
+        l.toggle("Battery percentage", "", m.show_percent, |c| c.mac.show_percent ^= true);
+    }
+    l.toggle("Spotlight", "", m.show_search, |c| c.mac.show_search ^= true);
+    l.toggle("Date", "", m.show_date, |c| c.mac.show_date ^= true);
+    l.section("Good to know");
+    l.note("Other programs keep their own windows, buttons and menus: Windows does not let the menu bar take those over.");
+}
+
+fn percent_slider(l: &mut List, title: &str, says: String, value: f32, slide: Slide) {
+    if let Some(q) = l.row(title, "", 270.0) {
+        let r = rect(q.right() - 230.0, q.cy() - 13.0, 164.0, 26.0);
+        l.ui.slider(r, value, None, title, slide);
+        l.ui.right(&says, rect(q.right() - 60.0, q.y, 60.0, q.h), 12.5, 400, l.ui.c.text);
+    }
+}
+
+/// What Windows is asked for: networks, sound, screens, power.
+fn system(l: &mut List, p: Page) {
+    let st = l.ui.st;
+    let more = |l: &mut List, title: &str, to: &str| l.button(title, "", tr("Open settings"), Act::Url(format!("ms-settings:{to}")));
+    match p {
+        Page::Wifi => {
+            match st.net.wifi {
+                Some(on) => l.switch("Wi-Fi", if on { &st.net.name } else { "" }, on, Act::Wifi(!on)),
+                None => l.note("This computer has no Wi-Fi."),
+            }
+            if st.net.wifi == Some(true) {
+                l.section("Networks");
+                if st.net.blocked {
+                    more(l, "Windows wants the location permission before it lists networks", "privacy-location");
+                } else if st.net.networks.is_empty() {
+                    l.note("Looking for networks…");
+                }
+                for w in &st.net.networks {
+                    let sub = match () {
+                        _ if w.connected => tr("Connected"),
+                        _ if st.net.failed.as_deref() == Some(&w.ssid) => tr("Could not connect"),
+                        _ if w.known => "Known network",
+                        _ if w.secure => "Needs a password",
+                        _ => "Open network",
+                    };
+                    // The password is asked for where the field for it is.
+                    let (label, act) = match () {
+                        _ if w.connected => ("Disconnect", Act::Disconnect),
+                        _ if w.secure && !w.known => ("Connect…", Act::Open(What::Quick(Quick::Wifi))),
+                        _ => ("Connect", Act::Connect(w.ssid.clone(), false)),
+                    };
+                    l.button(&w.ssid, sub, label, act);
+                }
+            }
+            l.section("Windows");
+            more(l, "Advanced", "network-wifi");
+        }
+        Page::Bluetooth => {
+            match st.net.bluetooth {
+                Some(on) => l.switch("Bluetooth", "", on, Act::Bluetooth(!on)),
+                None => l.note("This computer has no Bluetooth."),
+            }
+            if st.net.bluetooth == Some(true) {
+                l.section("My Devices");
+                for d in &st.net.devices {
+                    let mut sub = if d.connected { tr("Connected") } else { tr("Paired") }.to_string();
+                    if let Some(b) = d.battery {
+                        sub = format!("{sub} · {}", smooth_core::i18n::percent(b));
+                    }
+                    l.row(&d.name, &sub, 0.0);
+                }
+            }
+            l.section("Windows");
+            more(l, "Add a device", "bluetooth");
+        }
+        Page::Sound => {
+            l.section("Output");
+            percent_slider(l, "Output volume", super::bar::percent(st.sound.volume), st.sound.volume, Slide::Volume);
+            l.switch("Mute", "", st.sound.muted, Act::Mute);
+            for d in &st.sound.devices {
+                let on = d.id == st.sound.device;
+                l.switch(&d.name, "", on, if on { Act::None } else { Act::Output(d.id.clone()) });
+            }
+            l.section("Windows");
+            l.button("Volume of each app", "", "Show", Act::Open(What::Quick(Quick::Sound)));
+            more(l, "Input and effects", "sound");
+        }
+        Page::Displays => {
+            l.section("Brightness");
+            if st.screens.is_empty() {
+                l.note("None of your screens lets its brightness be changed from here.");
+            }
+            for (i, s) in st.screens.iter().enumerate() {
+                percent_slider(l, &format!("Display {}", i + 1), super::bar::percent(s.level), s.level, Slide::Brightness(s.monitor));
+            }
+            l.section("Windows");
+            more(l, "Resolution and arrangement", "display");
+            more(l, "Night Shift", "nightlight");
+        }
+        Page::Battery => {
+            if let Some(b) = &st.battery {
+                l.row("Battery", &format!("{}{}", smooth_core::i18n::percent(b.percent), if b.charging { " · Charging" } else { "" }), 0.0);
+            }
+            if !st.plans.is_empty() {
+                l.section("Energy mode");
+                for x in &st.plans {
+                    l.switch(&x.name, "", x.active, if x.active { Act::None } else { Act::Plan(x.id) });
+                }
+            }
+            l.section("Windows");
+            more(l, "Sleep and energy", "powersleep");
+        }
+        _ => {
+            l.button("Wallpaper", "Pictures on this PC", tr("Choose"), Act::Open(What::Widget(Island::Wallpaper)));
+            more(l, "Slideshow and position", "personalization-background");
+            more(l, "Lock Screen", "lockscreen");
         }
     }
 }

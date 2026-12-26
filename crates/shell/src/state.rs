@@ -65,6 +65,10 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// Those of the menu bar: behind the mark, places to go, what to show.
+    Mark,
+    Go,
+    View,
     Power,
     /// The languages to choose from.
     Language,
@@ -76,6 +80,7 @@ pub enum Menu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,
+    Mac,
     Look,
     Bar,
     Home,
@@ -86,9 +91,23 @@ pub enum Page {
     Feeds,
     Privacy,
     About,
+    // What the settings of a Mac have, and Smooth otherwise leaves to quick settings.
+    Wifi,
+    Bluetooth,
+    Sound,
+    Displays,
+    Battery,
+    Wallpaper,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Mac, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    /// In groups, the way a Mac has them.
+    pub const MAC: [&'static [Page]; 4] = [
+        &[Page::Wifi, Page::Bluetooth, Page::Battery],
+        &[Page::General, Page::Look, Page::Mac, Page::Bar, Page::Displays, Page::Wallpaper],
+        &[Page::Home, Page::Search, Page::Alerts, Page::Sound, Page::Keys],
+        &[Page::Feeds, Page::Ai, Page::Privacy, Page::About],
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,6 +145,8 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    DockSize,
+    DockZoom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -572,7 +593,7 @@ impl State {
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;
-        b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
+        self.cfg.on_every_screen() && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {

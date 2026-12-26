@@ -493,7 +493,7 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && if self.st.cfg.mac.on { self.st.cfg.mac.show_load } else { self.st.cfg.bar.order.iter().any(measured) };
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -564,7 +564,7 @@ impl App {
                     _ => None,
                 };
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
-                let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
+                let disk_bar = bar && !self.st.cfg.mac.on && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
@@ -646,8 +646,8 @@ impl App {
             }
             Tick::Rescan => {
                 let cmd = match self.panel() {
-                    Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
-                    Some(What::Quick(Quick::Bluetooth)) => net::Cmd::Devices,
+                    Some(What::Quick(Quick::Wifi) | What::Settings(Page::Wifi)) => net::Cmd::Scan,
+                    Some(What::Quick(Quick::Bluetooth) | What::Settings(Page::Bluetooth)) => net::Cmd::Devices,
                     _ => return,
                 };
                 let _ = self.to.net.send(cmd);
@@ -1224,7 +1224,7 @@ impl App {
     fn monitors(&self) -> Vec<util::Monitor> {
         let all = util::monitors();
         match self.run.screens {
-            0 if self.st.cfg.bar.all_screens => all,
+            0 if self.st.cfg.on_every_screen() => all,
             0 => all.into_iter().take(1).collect(),
             bits => all.into_iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|m| m.1).collect(),
         }
@@ -1344,7 +1344,7 @@ impl App {
         self.reserve();
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
-    fn reserve(&mut self) {
+    pub fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
@@ -1556,7 +1556,12 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        let (top, bottom) = (y - s.m.y, s.m.y + s.m.h - y);
+        (util::monitor_at(x, y) == s.m.id).then_some(match self.st.cfg.bar.edge {
+            _ if self.st.cfg.mac.on => top.min(bottom),
+            Edge::Bottom => bottom,
+            Edge::Top => top,
+        })
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
@@ -1626,20 +1631,28 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
+        let mac = self.st.cfg.mac.on;
         let island = match &what {
+            What::Windows(_) | What::Start if mac => Island::Apps,
+            _ if mac => Island::MenuBar,
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
+            What::Start if self.st.cfg.bar.floating_panels && !mac => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            if !self.st.cfg.floats() || !mac && crate::overlay::panel_owner(&what).is_none() {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
-            let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
+            let target = match &what {
+                What::Quick(_) => &What::Quick(Quick::Main),
+                // What has no button of its own opens below the clock.
+                What::Clips | What::Code | What::Shot | What::Update if mac => &What::Home,
+                w => w,
+            };
             let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
@@ -1734,7 +1747,20 @@ impl App {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
-            What::Settings(_) => {
+            What::Settings(p) => {
+                match p {
+                    Page::Wifi | Page::Bluetooth => {
+                        self.forget_password();
+                        let _ = self.to.net.send(net::Cmd::Refresh);
+                        self.after(Tick::Rescan, 0);
+                    }
+                    Page::Displays | Page::Battery => {
+                        let _ = self.to.power.send(power::Pick::Refresh);
+                        let _ = self.to.light.send(power::Cmd::Refresh);
+                    }
+                    Page::Wallpaper => jobs::wallpapers(&self.link),
+                    _ => {}
+                }
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
@@ -2124,7 +2150,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens || was.mac.on != now.mac.on {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
@@ -2177,6 +2203,10 @@ impl App {
             crate::search::pins_changed(&mut self.st);
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
+            self.later(Tick::Stats, 0);
+        }
+        if was.mac != now.mac {
+            self.after(Tick::Restyle, 25);
             self.later(Tick::Stats, 0);
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {

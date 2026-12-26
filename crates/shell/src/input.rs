@@ -93,8 +93,8 @@ impl App {
         if !self.at_edge(&self.screens[n]) {
             return;
         }
-        let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
-        self.screens[n].touched(&self.st, self.motion, x);
+        let (x, y) = self.screens[n].desktop_point(self.last.0, self.last.1);
+        self.screens[n].touched(&self.st, self.motion, x, y);
         self.after(Tick::Reveal, 30);
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
@@ -138,7 +138,7 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && !self.st.cfg.mac.on && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -550,10 +550,16 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::DockSize => self.set(|c| c.mac.dock_size = (smooth_core::config::Mac::DOCK_MIN + (smooth_core::config::Mac::DOCK_MAX - smooth_core::config::Mac::DOCK_MIN) * v).round()),
+            Slide::DockZoom => self.set(|c| c.mac.dock_zoom = 1.0 + (smooth_core::config::Mac::ZOOM_MAX - 1.0) * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
+        // Windows that fill the screen move once, not with every step.
+        if *s == Slide::DockSize {
+            self.reserve();
+        }
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
