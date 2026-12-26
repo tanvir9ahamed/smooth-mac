@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.0
+
+### New
+
+- **Mac mode**: a menu bar at the top and a Dock at the bottom, on one screen or on all of them. Every part can be on one display
+  and not on another, and a display can stay with the taskbar of Windows. Turn it on under Settings → Mac.
+- **iPhone in the Dock**: calls and notifications of your iPhone show up on the PC, over Bluetooth, and a call can be answered or
+  declined there. The button Mirror gets the PC ready for the screen of the phone; that needs a free AirPlay app such as UxPlay.
+- **Recording the screen**, with sound and microphone if you like. The island shows the time, Pause and Save, whichever screen is
+  recorded. The videos are under Videos → Smooth.
+- Screenshots and recordings can go through an app of your own, such as Lightshot or OBS, also by its shortcut. A screenshot can be
+  of the whole screen with the bar. A right click on Screenshot or Record in Control Centre shows all ways.
+- Control Centre shows what is playing, in any app or browser, and has a **Music mode** that gives the bar the colours of the cover.
+  Its tiles can be chosen and moved.
+- In the menu bar an arrow shows and hides the icons of apps in the background. The pinned ones stay in view.
+- A downloaded copy offers to install itself: programs, Start, desktop, and Installed apps. No administrator is needed.
+- Liquid glass, colour themes, the network with its speed, addresses and provider, and a button for Ethernet.
+
+### Better
+
+- A window that is put away with a click in the Dock or the bar comes back as it was: maximized, half the screen, or in its own size,
+  on the same display.
+- The taskbar of Windows no longer flashes up.
+
 ## 0.6.0
 
 ### New

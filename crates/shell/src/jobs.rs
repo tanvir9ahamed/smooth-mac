@@ -32,6 +32,8 @@ pub enum Msg {
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
+    Phone(os::phone::Event),
+    Recording(os::record::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
@@ -161,6 +163,24 @@ pub fn clips(link: &Link) -> Sender<()> {
         }
     });
     tx
+}
+/// A picture of a whole screen as it is, with the bar: into the clipboard, and into the folder where Windows puts them.
+pub fn still(link: &Link, m: os::util::Monitor) {
+    let link = link.clone();
+    thread("screenshot", move || {
+        // Our own panel should not be in it.
+        std::thread::sleep(Duration::from_millis(400));
+        let Some(p) = os::image::screen(&m) else { return };
+        os::keys::snipped();
+        let dir = os::apps::pictures().join("Screenshots");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = os::image::save_png(&dir.join(format!("{} {}.png", tr("Screenshot"), date::stamp(os::util::local_now()))), &p);
+        let c = keep_picture(&p, None, "");
+        os::clipboard::write(link.host, &os::clipboard::Clip::Image(p));
+        if let Some(c) = c {
+            link.send(Msg::Copied(c));
+        }
+    });
 }
 /// The longer side of a picture that is looked at closely.
 pub const BIG: u32 = 720;

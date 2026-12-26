@@ -50,6 +50,10 @@ static THREAD: AtomicU32 = AtomicU32::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
+/// We have just taken one ourselves.
+pub fn snipped() {
+    SNIP.store(unsafe { GetTickCount64() }.max(1), Relaxed);
+}
 /// Seconds since keys for a screenshot were pressed: Print Screen or Win+Shift+S.
 pub fn since_snip() -> Option<u64> {
     let t = SNIP.load(Relaxed);
@@ -333,27 +337,53 @@ pub fn record_screen() {
     let all: Vec<INPUT> = keys.iter().map(|k| press(*k, false)).chain(keys.iter().rev().map(|k| press(*k, true))).collect();
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }
-/// Press a shortcut such as `Ctrl+Shift+T` in the program that has the keyboard.
-pub fn chord(keys: &str) {
+/// The keys of a shortcut such as `Ctrl+Shift+T`, in any spelling a person would type.
+fn read(keys: &str) -> Option<Vec<VIRTUAL_KEY>> {
     let one = |k: &str| {
-        Some(match k {
-            "Ctrl" => VK_CONTROL,
-            "Shift" => VK_SHIFT,
-            "Alt" => VK_MENU,
-            "Left" => VK_LEFT,
-            "Right" => VK_RIGHT,
-            "Enter" => VK_RETURN,
-            "F4" => VK_F4,
-            "F5" => VK_F5,
-            "F11" => VK_F11,
-            "Comma" => VK_OEM_COMMA,
-            "Plus" => VK_OEM_PLUS,
-            "Minus" => VK_OEM_MINUS,
-            _ if k.len() == 1 => VIRTUAL_KEY(k.bytes().next()?.to_ascii_uppercase() as u16),
-            _ => return None,
+        let k = k.trim().to_lowercase();
+        Some(match k.as_str() {
+            "ctrl" | "control" => VK_CONTROL,
+            "shift" => VK_SHIFT,
+            "alt" => VK_MENU,
+            "win" | "windows" => VK_LWIN,
+            "left" => VK_LEFT,
+            "right" => VK_RIGHT,
+            "up" => VK_UP,
+            "down" => VK_DOWN,
+            "enter" => VK_RETURN,
+            "space" => VK_SPACE,
+            "home" => VK_HOME,
+            "end" => VK_END,
+            "insert" | "ins" => VK_INSERT,
+            "delete" | "del" => VK_DELETE,
+            "page up" | "pgup" => VK_PRIOR,
+            "page down" | "pgdn" => VK_NEXT,
+            "pause" => VK_PAUSE,
+            "printscreen" | "print screen" | "prtsc" | "prtscn" => VK_SNAPSHOT,
+            "comma" => VK_OEM_COMMA,
+            "plus" => VK_OEM_PLUS,
+            "minus" => VK_OEM_MINUS,
+            _ => {
+                if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()).filter(|n| (1..=24).contains(n)) {
+                    return Some(VIRTUAL_KEY(VK_F1.0 + n - 1));
+                }
+                let mut c = k.bytes();
+                match (c.next(), c.next()) {
+                    (Some(c), None) if c.is_ascii_alphanumeric() => VIRTUAL_KEY(c.to_ascii_uppercase() as u16),
+                    _ => return None,
+                }
+            }
         })
     };
-    let Some(v) = keys.split('+').map(one).collect::<Option<Vec<_>>>() else { return };
+    keys.split('+').map(one).collect()
+}
+/// Is this a shortcut that `chord` can press?
+pub fn is_chord(keys: &str) -> bool {
+    read(keys).is_some_and(|v| v.last().is_some_and(|k| ![VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN].contains(k)))
+}
+/// Press a shortcut such as `Ctrl+Shift+T` in the program that has the keyboard.
+pub fn chord(keys: &str) {
+    let Some(v) = read(keys) else { return };
     let all: Vec<INPUT> = v.iter().map(|k| press(*k, false)).chain(v.iter().rev().map(|k| press(*k, true))).collect();
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }
@@ -475,6 +505,13 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shortcuts_are_read_as_people_write_them() {
+        assert_eq!(read("Ctrl+Shift+T"), Some(vec![VK_CONTROL, VK_SHIFT, VK_T]));
+        assert_eq!(read("alt + f10"), Some(vec![VK_MENU, VK_F10]));
+        assert_eq!(read("PrtSc"), Some(vec![VK_SNAPSHOT]));
+        assert!(is_chord("F9") && !is_chord("Ctrl+") && !is_chord("Ctrl+Alt") && !is_chord("") && !is_chord("hello"));
+    }
     const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()

@@ -510,6 +510,15 @@ impl Drop for Source {
     }
 }
 
+pub fn pictures() -> PathBuf {
+    known_dir(&FOLDERID_Pictures).unwrap_or_else(crate::util::data_dir)
+}
+pub fn videos() -> PathBuf {
+    known_dir(&FOLDERID_Videos).unwrap_or_else(crate::util::data_dir)
+}
+pub fn desktop() -> Option<PathBuf> {
+    known_dir(&FOLDERID_Desktop)
+}
 fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }

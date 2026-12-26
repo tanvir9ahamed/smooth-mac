@@ -68,12 +68,12 @@ pub fn dock_height(st: &State) -> f32 {
 /// The space of everything in the Dock that is not an app.
 pub fn dock_extras(st: &State) -> f32 {
     let m = &st.cfg.mac;
-    [m.launchpad, m.settings, m.downloads, m.trash].iter().filter(|x| **x).count() as f32 * slot(st) + DIVIDER
+    [m.launchpad, m.settings, m.phone, m.downloads, m.trash].iter().filter(|x| **x).count() as f32 * slot(st) + DIVIDER
 }
 const DIVIDER: f32 = 14.0;
 /// In Mac mode the pill comes out only to tell something, the way notifications do there.
 pub fn speaks(st: &State) -> bool {
-    matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Copied | Pill::Timer | Pill::Volume)
+    matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Copied | Pill::Timer | Pill::Rec | Pill::Volume)
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
@@ -157,6 +157,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::Update => Act::Open(What::Update),
+                        To::Phone(..) => Act::Open(What::Phone),
                     },
                 )
             }
@@ -167,6 +168,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Copied => (format!("Copied: {}", st.copied.as_ref()?.0), Act::Open(What::Clips)),
+            Pill::Rec => ("The screen is being recorded".into(), Act::None),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
@@ -599,6 +601,9 @@ fn dock(f: &mut Flow, st: &State, ctx: Ctx) {
             ui.spot(r.center(slot - 4.0, r.h - 10.0), tr("More apps"), 13.0, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
+    if m.phone {
+        own(f, "phone:", g::PHONE, rgb(0x34c759), "iPhone", Act::Toggle(What::Phone), bar_menu());
+    }
     if m.downloads || m.trash {
         f.add(DIVIDER, |ui, r| ui.p.fill(r.center(1.0, r.h - 26.0), 0.5, c.text.alpha(0.22)));
     }
@@ -724,7 +729,30 @@ fn extras(f: &mut Flow, st: &State, ctx: Ctx, out: usize) {
         entry(f, tr("Timer"), left.clone(), Act::Toggle(What::Home), &mut |f| f.sized(&left, &countdown(t.total), 12.5, 600, c.accent));
     }
     if on(Part::TrayIcons) && out < 3 {
-        for i in pinned_tray(st).take(8) {
+        let pins: Vec<usize> = pinned_tray(st).collect();
+        let rest: Vec<usize> = super::quick::tray(st).into_iter().filter(|i| !pins.contains(i)).collect();
+        let open = st.tray_open && !rest.is_empty();
+        if !rest.is_empty() {
+            f.add(24.0, |ui, r| {
+                let q = r.center(22.0, 22.0);
+                ui.p.icon(if open { g::RIGHT } else { g::LEFT }, q, 10.0, c.dim);
+                let s = ui.spot(q, if open { "Hide these icons" } else { "Apps in the background" }, 6.0, Act::TrayOpen);
+                (s.role, s.alt) = (Role::Toggle(open), Act::Open(What::Quick(Quick::Tray)));
+                s.tip = Some(if open { "Hide" } else { "Show all icons · right click to pin" }.into());
+            });
+        }
+        if open {
+            for i in rest.into_iter().take(16) {
+                f.add(28.0, |ui, r| super::quick::tray_icon(ui, i, r.center(24.0, 24.0)));
+            }
+            f.add(26.0, |ui, r| {
+                let q = r.center(22.0, 22.0);
+                ui.p.icon(g::PIN, q, 11.0, c.dim);
+                ui.spot(q, tr("Pin icons"), 6.0, Act::Open(What::Quick(Quick::Tray))).tip = Some(tr("Pin icons").into());
+            });
+            f.add(9.0, |ui, r| ui.p.fill(r.center(1.0, 13.0), 0.5, c.text.alpha(0.25)));
+        }
+        for i in pins.into_iter().take(8) {
             f.add(28.0, |ui, r| super::quick::tray_icon(ui, i, r.center(24.0, 24.0)));
         }
     }
@@ -918,8 +946,44 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(8.0);
         }
+        Pill::Rec => {
+            let Some(rec) = &st.rec else { return };
+            let secs = rec.time().as_secs() as i64;
+            f.gap(16.0);
+            f.add(12.0, |ui, r| {
+                let lit = !rec.paused() && !rec.saving && secs % 2 == 0;
+                ui.p.circle(r.cx(), r.cy(), 6.0, if rec.paused() { c.faint } else { c.bad.alpha(if lit { 1.0 } else { 0.55 }) });
+            });
+            f.gap(11.0);
+            f.sized(&countdown(secs), &countdown(secs.max(60)), 15.0, 600, c.text);
+            f.gap(9.0);
+            let says = if rec.saving {
+                "Saving…"
+            } else if rec.paused() {
+                tr("Paused")
+            } else {
+                "Recording"
+            };
+            f.sized(says, "Recording", 12.5, 400, c.dim);
+            f.gap(12.0);
+            // Another program only pauses if it has a shortcut for that.
+            if rec.own || !st.cfg.tools.record_pause.is_empty() {
+                f.add(32.0, |ui, r| {
+                    let q = r.center(32.0, 32.0);
+                    ui.p.circle(q.cx(), q.cy(), 16.0, c.track);
+                    let (gl, l) = if rec.paused() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
+                    ui.icon_button(q, gl, l, if rec.saving { Act::None } else { Act::RecordPause }).tip = Some(l.into());
+                });
+                f.gap(8.0);
+            }
+            let w = f.sh.measure("Save", 13.0, 600, None).0.ceil() + 44.0;
+            f.add(w, |ui, r| {
+                ui.button(r.center(w, 32.0), Some(g::STOP), "Save", Kind::Primary, if rec.saving { Act::None } else { Act::RecordSave });
+            });
+            f.gap(9.0);
+        }
         Pill::Toast => {
-            let Some(Toast { note: n, .. }) = &st.toast else { return };
+            let Some(Toast { note: n, to, .. }) = &st.toast else { return };
             let size = st.cfg.alerts.size;
             f.gap(if size == NoteSize::Compact { 10.0 } else { 16.0 });
             f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
@@ -929,6 +993,7 @@ fn pill(f: &mut Flow, st: &State) {
                 }
                 Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
                 None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
+                None if matches!(to, To::Phone(..)) => ui.p.icon(if matches!(to, To::Phone(_, true)) { g::ANSWER } else { g::PHONE }, r, 20.0, c.good),
                 None => ui.p.icon(g::BELL, r, 20.0, c.dim),
             });
             f.gap(13.0);
@@ -952,6 +1017,17 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(8.0);
+            if let To::Phone(id, true) = *to {
+                for (yes, gl, col, l) in [(false, g::DECLINE, c.bad, "Decline"), (true, g::ANSWER, c.good, "Answer")] {
+                    f.add(36.0, |ui, r| {
+                        let q = r.center(34.0, 34.0);
+                        ui.p.circle(q.cx(), q.cy(), 17.0, col);
+                        ui.p.icon(gl, q, 15.0, Color::WHITE);
+                        ui.spot(q, l, 17.0, Act::PhoneAnswer(id, yes)).tip = Some(l.into());
+                    });
+                    f.gap(8.0);
+                }
+            }
             f.add(30.0, |ui, r| {
                 ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
             });

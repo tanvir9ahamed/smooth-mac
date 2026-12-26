@@ -12,8 +12,17 @@ const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 
-fn tray(st: &State) -> Vec<usize> {
+pub(super) fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
+}
+
+/// Those that Control Centre shows. In Mac mode the menu bar has them.
+fn centre_tray(st: &State) -> Vec<usize> {
+    if st.cfg.mac.on && !st.cfg.mac.centre_tray {
+        vec![]
+    } else {
+        tray(st)
+    }
 }
 
 fn tray_label(st: &State, i: usize) -> String {
@@ -51,13 +60,22 @@ fn brightness_never_controls_a_different_screen() {
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
 
+/// The room for what is playing.
+const PLAYING: f32 = 126.0;
+/// All the rest of the first page.
+fn main_height(st: &State, ctx: Ctx) -> f32 {
+    let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
+    let n = centre_tray(st).len().div_ceil(TRAY_COLS) as f32;
+    PAD * 2.0 + wide_height(st) + sliders * 48.0 + small_height(st) + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+}
+/// On a low screen the switches need all the room there is.
+fn plays(st: &State, ctx: Ctx) -> bool {
+    st.cfg.home.now_playing && main_height(st, ctx) + PLAYING <= ctx.h - 24.0
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
-        Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + wide_height(st) + sliders * 48.0 + small_height(st) + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
-        }
+        Quick::Main => main_height(st, ctx) + if plays(st, ctx) { PLAYING } else { 0.0 },
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Network => PAD * 2.0 + 48.0 + 100.0 + 64.0 + 168.0 + 10.0 + 36.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
@@ -323,7 +341,17 @@ fn main(ui: &mut Ui, mut a: Rect) {
     } else {
         shortcuts(ui, tiles);
     }
-    let icons = tray(st);
+    if plays(st, ui.ctx) {
+        let r = a.cut_top(116.0);
+        a.cut_top(10.0);
+        if st.track.is_some() {
+            super::home::media(ui, r);
+        } else {
+            ui.card(r);
+            ui.empty(r, g::MUSIC, "Nothing is playing", "Music and videos from any app or browser show up here");
+        }
+    }
+    let icons = centre_tray(st);
     if !icons.is_empty() {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
         let label = tr("Pin icons");
@@ -367,18 +395,32 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
                     let dark = c.dark;
                     (g::BRUSH, Some(dark), Act::Set(Rc::new(move |c| c.look.theme = if dark { Theme::Light } else { Theme::Dark })))
                 }
-                Tile::Screenshot => (g::PICTURE, None, link("ms-screenclip:")),
+                Tile::Music => (g::MUSIC, Some(st.cfg.look.music_bar), Act::Set(Rc::new(|c| c.look.music_bar ^= true))),
+                Tile::Phone => (g::PHONE, st.cfg.tools.phone.then_some(true), Act::Open(What::Phone)),
+                Tile::Screenshot => (g::PICTURE, None, Act::Shoot(None)),
                 Tile::Picker => (g::PICKER, None, Act::ColorPicker),
                 Tile::NightLight => (g::NIGHT, None, link("ms-settings:nightlight")),
                 Tile::Cast => (g::CAST, None, link("ms-settings-connectabledevices:devicediscovery")),
                 Tile::Accessibility => (g::ACCESS, None, link("ms-settings:easeofaccess")),
+                Tile::Record if st.rec.is_some() => (g::STOP, Some(true), Act::RecordSave),
                 Tile::Record => (g::RECORD, None, Act::Record),
                 Tile::Clipboard => (g::STASH, None, Act::Open(What::Clips)),
                 Tile::Wallpaper => (g::BRUSH, None, Act::Open(What::Widget(smooth_core::config::Island::Wallpaper))),
                 _ => (g::SCREEN, None, Act::Open(What::Settings(if st.cfg.mac.on { Page::Displays } else { Page::Bar }))),
             };
             let name = if *t == Tile::Dark && !c.dark { tr("Light") } else { tile_name(*t) };
-            small(ui, r, glyph, name, on, act);
+            small(ui, r, glyph, if *t == Tile::Record && st.rec.is_some() { "Save" } else { name }, on, act);
+            // A right click offers the other ways.
+            if let (Some(s), Some(m)) = (
+                ui.out.spots.last_mut(),
+                match t {
+                    Tile::Screenshot => Some(Menu::Shots),
+                    Tile::Record => Some(Menu::Record),
+                    _ => None,
+                },
+            ) {
+                s.alt = Act::Open(What::Menu(m));
+            }
         }
         a.cut_top(8.0);
     }
@@ -400,6 +442,8 @@ pub fn tile_name(t: Tile) -> &'static str {
         Tile::Cast => tr("Cast"),
         Tile::Accessibility => tr("Accessibility"),
         Tile::Record => "Record",
+        Tile::Music => "Music mode",
+        Tile::Phone => "iPhone",
         Tile::Clipboard => tr("Clipboard"),
         Tile::Wallpaper => tr("Wallpaper"),
         Tile::Displays => "Displays",

@@ -46,7 +46,7 @@ impl Thing {
 }
 choice!(
     /// What Control Centre can hold: first the wide ones, then the small ones.
-    Tile { Wifi, Ethernet, Bluetooth, Sound, Power, Speed, Quiet, Focus, Dark, Screenshot, Picker, NightLight, Cast, Accessibility, Record, Clipboard, Wallpaper, Displays }
+    Tile { Wifi, Ethernet, Bluetooth, Sound, Power, Speed, Quiet, Focus, Dark, Music, Screenshot, Record, Phone, Picker, NightLight, Cast, Accessibility, Clipboard, Wallpaper, Displays }
 );
 impl Tile {
     pub fn wide(self) -> bool {
@@ -181,6 +181,7 @@ impl Island {
 #[serde(default)]
 pub struct Config {
     pub general: General,
+    pub tools: Tools,
     pub look: Look,
     pub bar: Bar,
     pub mac: Mac,
@@ -205,7 +206,7 @@ pub struct General {
     pub off_displays: Vec<String>,
     /// What a screen, by its name, does not have.
     pub without: BTreeMap<String, Vec<Thing>>,
-    /// Id of the app that records the screen; empty for what Windows has.
+    /// Id of the app that records the screen; empty for Smooth itself, `windows` for what Windows has.
     pub recorder: String,
     pub win_key: bool,
     pub alt_tab: bool,
@@ -217,6 +218,57 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+}
+
+/// Screenshots, recordings, and the phone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tools {
+    /// Empty: a part of the screen, with what Windows has. `screen`: all of it, with the bar. Otherwise the id of an app.
+    pub screenshot: String,
+    /// The shortcut that app listens to, such as `Ctrl+Shift+4`. Without one the app is only opened.
+    pub screenshot_keys: String,
+    /// The same for an app that records.
+    pub record_start: String,
+    pub record_pause: String,
+    pub record_save: String,
+    /// What Smooth records itself, besides the picture.
+    pub record_sound: bool,
+    pub record_microphone: bool,
+    /// 60 pictures a second instead of 30.
+    pub record_60: bool,
+    /// Listen to the notifications and calls of a paired iPhone.
+    pub phone: bool,
+    /// Id of the app that shows the screen of the phone; empty for the first one that is installed.
+    pub mirror: String,
+}
+impl Tools {
+    /// The whole screen instead of an app.
+    pub const SCREEN: &'static str = "screen";
+    /// What Windows has.
+    pub const WINDOWS: &'static str = "windows";
+}
+impl Default for Tools {
+    fn default() -> Self {
+        let no = String::new;
+        Self {
+            screenshot: no(),
+            screenshot_keys: no(),
+            record_start: no(),
+            record_pause: no(),
+            record_save: no(),
+            record_sound: true,
+            record_microphone: false,
+            record_60: false,
+            phone: false,
+            mirror: no(),
+        }
+    }
+}
+/// How many times tiles were added to Control Centre.
+const TILES: u8 = 1;
+fn none() -> u8 {
+    0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -343,8 +395,12 @@ pub struct Mac {
     pub dock_zoom: f32,
     pub launchpad: bool,
     pub settings: bool,
+    /// The iPhone, with its notifications and calls.
+    pub phone: bool,
     pub downloads: bool,
     pub trash: bool,
+    /// The icons of apps in the background are in Control Centre too, not only in the menu bar.
+    pub centre_tray: bool,
     /// Dots under the apps that are open.
     pub dots: bool,
     /// Names of menus next to the name of the app.
@@ -375,7 +431,9 @@ impl Default for Mac {
             dock_zoom: 1.5,
             launchpad: true,
             settings: true,
+            phone: true,
             downloads: true,
+            centre_tray: false,
             trash: true,
             dots: true,
             menus: true,
@@ -398,6 +456,11 @@ impl Default for Mac {
 pub struct Home {
     /// What Control Centre shows, in this order.
     pub tiles: Vec<Tile>,
+    /// Up to which addition of tiles this list has been looked over, so that new ones come once to those who have a list already.
+    #[serde(default = "none")]
+    pub tiles_known: u8,
+    /// What plays, in Control Centre.
+    pub now_playing: bool,
     pub media: bool,
     pub timer: bool,
     pub stash: bool,
@@ -547,7 +610,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { tiles: Tile::ALL.to_vec(), media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { tiles: Tile::ALL.to_vec(), tiles_known: TILES, now_playing: true, media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -625,6 +688,7 @@ impl Config {
         }
         let mut c = Config {
             general: section(&t, "general"),
+            tools: section(&t, "tools"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
             mac: section(&t, "mac"),
@@ -782,6 +846,10 @@ impl Config {
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
         }
+        if self.home.tiles_known < TILES {
+            self.home.tiles.extend([Tile::Music, Tile::Phone]);
+            self.home.tiles_known = TILES;
+        }
         let mut tiles = vec![];
         self.home.tiles.retain(|t| {
             !tiles.contains(t) && {
@@ -872,6 +940,15 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 
+    #[test]
+    fn new_tiles_come_once_to_a_list_of_ones_own() {
+        let mut c: Config = toml::from_str("[home]\ntiles = [\"wifi\", \"dark\"]").unwrap();
+        c.repair();
+        assert_eq!(c.home.tiles, [Tile::Wifi, Tile::Dark, Tile::Music, Tile::Phone]);
+        c.switch_tile(Tile::Phone);
+        c.repair();
+        assert!(!c.home.tiles.contains(&Tile::Phone), "and stay away when they are switched off");
+    }
     #[test]
     fn tiles_and_the_dock_can_be_chosen() {
         let mut c = Config::default();

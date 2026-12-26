@@ -426,7 +426,9 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            l.toggle("Now Playing in Control Centre", "Also what plays in a browser", cfg.home.now_playing, |c| c.home.now_playing ^= true);
             recorder(l);
+            phone(l);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -669,6 +671,7 @@ fn mac_rows(l: &mut List) {
     l.toggle("Names while pointing", "", cfg.bar.labels, |c| c.bar.labels ^= true);
     l.toggle("Launchpad", "", m.launchpad, |c| c.mac.launchpad ^= true);
     l.toggle("System Settings", "", m.settings, |c| c.mac.settings ^= true);
+    l.toggle("iPhone", "Notifications, calls, screen mirroring", m.phone, |c| c.mac.phone ^= true);
     l.toggle("Downloads", "", m.downloads, |c| c.mac.downloads ^= true);
     l.toggle("Trash", "Opens the Recycle Bin", m.trash, |c| c.mac.trash ^= true);
     l.section("Menu bar");
@@ -677,7 +680,8 @@ fn mac_rows(l: &mut List) {
     l.toggle("Processor and memory", "", m.show_load, |c| c.mac.show_load ^= true);
     l.toggle("Network speed", "A click shows addresses and the provider", m.show_speed, |c| c.mac.show_speed ^= true);
     l.toggle("Now Playing", "", m.show_music, |c| c.mac.show_music ^= true);
-    l.toggle("Pinned tray icons", "", m.show_tray, |c| c.mac.show_tray ^= true);
+    l.toggle("Tray icons", "Pinned ones stay in view, the arrow shows the others", m.show_tray, |c| c.mac.show_tray ^= true);
+    l.toggle("Tray icons in Control Centre too", "", m.centre_tray, |c| c.mac.centre_tray ^= true);
     l.button("Which tray icons", "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
     l.toggle("Sound", "", m.show_volume, |c| c.mac.show_volume ^= true);
     if st.battery.is_some() {
@@ -844,20 +848,67 @@ fn places(l: &mut List) {
     }
 }
 
-/// What the button in quick settings records the screen with.
+/// What the buttons in Control Centre take screenshots and record the screen with.
 fn recorder(l: &mut List) {
     let st = l.ui.st;
-    let cur = &st.cfg.general.recorder;
-    let known = st.recorders();
-    l.section("Screen recorder");
-    let own = !known.iter().any(|a| a.id == *cur);
-    l.switch("Windows (Win + Shift + R)", "Built into Windows 11", own, if own { Act::None } else { Act::Set(Rc::new(|c| c.general.recorder.clear())) });
+    let tools = &st.cfg.tools;
+    fn one(l: &mut List, title: &str, sub: &str, on: bool, f: impl Fn(&mut Config) + 'static) {
+        l.switch(title, sub, on, if on { Act::None } else { Act::Set(Rc::new(f)) });
+    }
+
+    l.section("Screenshots");
+    let (cur, known) = (&tools.screenshot, st.shooters());
+    let app = known.iter().any(|a| a.id == *cur);
+    let whole = *cur == Tools::SCREEN;
+    one(l, "A part of the screen", "With the Snipping Tool of Windows", !app && !whole, |c| c.tools.screenshot.clear());
+    one(l, "The whole screen, with the bar", "Goes to the clipboard and to Pictures › Screenshots", whole, |c| c.tools.screenshot = Tools::SCREEN.into());
     for a in known {
-        let (on, id) = (a.id == *cur, a.id.clone());
-        l.switch(&a.name, "", on, if on { Act::None } else { Act::Set(Rc::new(move |c| c.general.recorder = id.clone())) });
+        let id = a.id.clone();
+        one(l, &a.name, "", a.id == *cur, move |c| c.tools.screenshot = id.clone());
+    }
+    l.field("Another app", "Its name as in Start, then Enter", Field::Shooter, "Lightshot");
+    if app {
+        l.field("Its shortcut", "Then the button takes the picture at once", Field::ShotKeys, "Ctrl+Shift+4");
+    }
+    l.note("A right click on Screenshot or Record in Control Centre shows the other ways.");
+
+    l.section("Screen recorder");
+    let (cur, known) = (&st.cfg.general.recorder, st.recorders());
+    let app = known.iter().any(|a| a.id == *cur);
+    let windows = *cur == Tools::WINDOWS;
+    one(l, "Smooth", "Time, Pause and Save in the island. Videos › Smooth", !app && !windows, |c| c.general.recorder.clear());
+    one(l, "Windows (Win + Shift + R)", "Built into Windows 11", windows, |c| c.general.recorder = Tools::WINDOWS.into());
+    for a in known {
+        let id = a.id.clone();
+        one(l, &a.name, "", a.id == *cur, move |c| c.general.recorder = id.clone());
     }
     l.field("Another app", "Its name as in Start, then Enter", Field::Recorder, "OBS");
-    l.note("The Record button is in Control Centre, next to the clock.");
+    if app {
+        l.field("Shortcut to start", "As set in that app", Field::RecordStart, "Ctrl+Alt+R");
+        l.field("Shortcut to pause", "Leave empty if it has none", Field::RecordPause, "Ctrl+Alt+P");
+        l.field("Shortcut to save", "Empty: the same as to start", Field::RecordSave, "Ctrl+Alt+S");
+        l.note("With a shortcut to start, the island shows the time, Pause and Save for this app too. Without one the button opens the app.");
+    } else if !windows {
+        l.toggle("Record the sound", "What the speakers play", tools.record_sound, |c| c.tools.record_sound ^= true);
+        l.toggle("Record the microphone", "", tools.record_microphone, |c| c.tools.record_microphone ^= true);
+        l.toggle("60 pictures a second", "Smoother, and larger files", tools.record_60, |c| c.tools.record_60 ^= true);
+    }
+}
+
+/// The iPhone.
+fn phone(l: &mut List) {
+    let st = l.ui.st;
+    l.section("iPhone");
+    l.toggle("Notifications and calls of the iPhone", "Over Bluetooth, from a phone that is paired with this PC", st.cfg.tools.phone, |c| c.tools.phone ^= true);
+    if st.cfg.mac.on {
+        l.toggle("iPhone in the Dock", "", st.cfg.mac.phone, |c| c.mac.phone ^= true);
+    }
+    l.button("How to connect", "", "Open", Act::Open(What::Phone));
+    for a in st.mirrors() {
+        let (on, id) = (st.cfg.tools.mirror == a.id || st.cfg.tools.mirror.is_empty() && st.mirrors()[0].id == a.id, a.id.clone());
+        l.switch(&format!("Mirror the screen with {}", a.name), "", on, if on { Act::None } else { Act::Set(Rc::new(move |c| c.tools.mirror = id.clone())) });
+    }
+    l.field("Another app for mirroring", "Its name as in Start, then Enter", Field::Mirror, "AirServer");
 }
 
 /// Which screens are Smooth's, and which keep the taskbar of Windows.

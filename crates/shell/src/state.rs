@@ -37,6 +37,8 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// The iPhone: its notifications and calls.
+    Phone,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -67,6 +69,9 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// Ways to take a screenshot, and screens to record.
+    Shots,
+    Record,
     /// Those of the menu bar: behind the mark, places to go, what to show.
     Mark,
     /// The program in front, and what most of its kind can do.
@@ -143,8 +148,15 @@ pub enum Field {
     /// Colours of one's own, as `#rrggbb`.
     Accent,
     GlassColour,
-    /// Name of the app that records the screen.
+    /// Names of the apps that record the screen, take screenshots, and show the screen of the phone.
     Recorder,
+    Shooter,
+    Mirror,
+    /// Their shortcuts.
+    ShotKeys,
+    RecordStart,
+    RecordPause,
+    RecordSave,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -214,6 +226,19 @@ pub enum Act {
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
+    /// Take a screenshot the chosen way, or this one.
+    Shoot(Option<String>),
+    /// Record that screen.
+    RecordScreen(isize),
+    RecordPause,
+    RecordSave,
+    /// Listen to the phone, or stop that.
+    Phone(bool),
+    PhoneLook,
+    /// Answer or decline a call, or clear a notification.
+    PhoneAnswer(u32, bool),
+    Mirror,
+    TrayOpen,
     TimerPause,
     TimerStop,
     Tab(Tab),
@@ -329,6 +354,32 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
+    /// A notification of the iPhone; `true` for a call that can be answered.
+    Phone(u32, bool),
+}
+
+/// A recording of the screen that is going on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rec {
+    /// Ours, or that of an app which listens to shortcuts.
+    pub own: bool,
+    /// Up to the last pause, and since when it goes on.
+    pub past: Duration,
+    pub since: Option<Instant>,
+    /// It is being written, which may take a moment.
+    pub saving: bool,
+}
+impl Rec {
+    pub fn time(&self) -> Duration {
+        self.past + self.since.map_or(Duration::ZERO, |s| s.elapsed())
+    }
+    pub fn paused(&self) -> bool {
+        self.since.is_none()
+    }
+    pub fn pause(&mut self, on: bool) {
+        self.past = self.time();
+        self.since = (!on).then(Instant::now);
+    }
 }
 
 /// What is known about new versions.
@@ -384,6 +435,8 @@ pub enum Pill {
     Agents,
     Volume,
     Toast,
+    /// The screen is being recorded.
+    Rec,
     Shot,
     Code,
     Copied,
@@ -469,6 +522,10 @@ pub struct State {
     pub provider: Option<smooth_core::feeds::Provider>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub rec: Option<Rec>,
+    pub phone: os::phone::Phone,
+    /// The menu bar shows all icons of apps in the background.
+    pub tray_open: bool,
 
     // The interface itself.
     pub tab: Tab,
@@ -558,6 +615,9 @@ impl State {
             provider: None,
             recent: vec![],
             timer: None,
+            rec: None,
+            phone: Default::default(),
+            tray_open: false,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -666,6 +726,8 @@ impl State {
             Pill::Code
         } else if self.copied.as_ref().is_some_and(|c| c.1 > now) {
             Pill::Copied
+        } else if self.rec.is_some() {
+            Pill::Rec
         } else if self.timer.is_some() && self.cfg.alerts.timer {
             Pill::Timer
         } else if self.cfg.alerts.music && self.track.as_ref().is_some_and(|t| t.playing) {
@@ -696,9 +758,23 @@ impl State {
     pub fn front_exe(&self) -> String {
         self.wins.iter().find(|w| w.hwnd == self.active).map(|w| smooth_platform::util::file_stem(&w.exe).to_lowercase()).unwrap_or_default()
     }
-    /// The installed apps that are known to record the screen, and the chosen one.
+    /// The installed apps that have one of these names, and the chosen one.
+    fn known(&self, names: &[&str], chosen: &str) -> Vec<&os::apps::App> {
+        let mut v: Vec<_> = self
+            .apps
+            .iter()
+            .filter(|a| {
+                let name = a.name.to_lowercase();
+                let helper = name.contains("uninstall") || name.contains("help");
+                a.id == chosen || !helper && names.iter().any(|k| name.contains(k))
+            })
+            .collect();
+        v.dedup_by(|a, b| a.name == b.name);
+        v
+    }
+    /// Those that are known to record the screen.
     pub fn recorders(&self) -> Vec<&os::apps::App> {
-        const KNOWN: [&str; 17] = [
+        const KNOWN: [&str; 16] = [
             "obs studio",
             "bandicam",
             "sharex",
@@ -714,20 +790,19 @@ impl State {
             "movavi screen",
             "screentogif",
             "game bar",
-            "snipping tool",
             "nvidia app",
         ];
-        let mut v: Vec<_> = self
-            .apps
-            .iter()
-            .filter(|a| {
-                let name = a.name.to_lowercase();
-                let helper = name.contains("uninstall") || name.contains("help");
-                a.id == self.cfg.general.recorder || !helper && KNOWN.iter().any(|k| name.contains(k))
-            })
-            .collect();
-        v.dedup_by(|a, b| a.name == b.name);
-        v
+        self.known(&KNOWN, &self.cfg.general.recorder)
+    }
+    /// Those that are known to take screenshots.
+    pub fn shooters(&self) -> Vec<&os::apps::App> {
+        const KNOWN: [&str; 13] = ["lightshot", "sharex", "greenshot", "snagit", "flameshot", "picpick", "gyazo", "monosnap", "screenpresso", "faststone", "ksnip", "shottr", "snipaste"];
+        self.known(&KNOWN, &self.cfg.tools.screenshot)
+    }
+    /// Those that a phone can show its screen on.
+    pub fn mirrors(&self) -> Vec<&os::apps::App> {
+        const KNOWN: [&str; 10] = ["uxplay", "airserver", "reflector", "lonelyscreen", "5kplayer", "letsview", "apowermirror", "airdroid cast", "x-mirage", "airmypc"];
+        self.known(&KNOWN, &self.cfg.tools.mirror)
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {

@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, media, net, notify, phone, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -431,18 +431,28 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
-            Act::Record => {
-                self.close(false);
-                let id = self.st.cfg.general.recorder.clone();
-                if self.st.apps.iter().any(|a| a.id == id) {
-                    self.app(&id, at.monitor);
-                } else {
-                    // Once our panel is gone and the program below has the keyboard again.
-                    util::thread("record", || {
-                        std::thread::sleep(Duration::from_millis(250));
-                        smooth_platform::keys::record_screen();
-                    });
+            Act::Shoot(how) => self.shoot(how, at),
+            Act::Record => self.record(at),
+            Act::RecordScreen(m) => self.record_screen(m),
+            Act::RecordPause => self.record_pause(),
+            Act::RecordSave => self.record_save(),
+            Act::Phone(on) => self.set(|c| c.tools.phone = on),
+            Act::PhoneLook => {
+                self.st.phone.stage = Default::default();
+                self.to_phone(phone::Cmd::Look);
+                self.dirty |= topic::NOTES;
+            }
+            Act::PhoneAnswer(id, yes) => {
+                self.to_phone(phone::Cmd::Answer(id, yes));
+                if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::Phone(i, _) if i == id)) {
+                    self.st.toast = None;
                 }
+                self.dirty |= topic::NOTES;
+            }
+            Act::Mirror => self.mirror(at),
+            Act::TrayOpen => {
+                self.st.tray_open ^= true;
+                self.dirty |= topic::TRAY;
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
@@ -464,7 +474,7 @@ impl App {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
-    fn app(&mut self, id: &str, monitor: isize) {
+    pub fn app(&mut self, id: &str, monitor: isize) {
         let w = self.windows_of(id, monitor);
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
@@ -501,7 +511,7 @@ impl App {
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    pub fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
         self.starts(&id);
@@ -641,7 +651,18 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Accent | Field::GlassColour | Field::Recorder | Field::Github => self.set_field(None),
+            Field::Name
+            | Field::Font
+            | Field::Accent
+            | Field::GlassColour
+            | Field::Recorder
+            | Field::Shooter
+            | Field::Mirror
+            | Field::ShotKeys
+            | Field::RecordStart
+            | Field::RecordPause
+            | Field::RecordSave
+            | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -652,15 +673,13 @@ impl App {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
             Field::Accent => self.set(|c| c.look.accent = t),
-            Field::Recorder => {
-                let t = t.trim().to_lowercase();
-                let of = |f: &dyn Fn(&str) -> bool| self.st.apps.iter().find(|a| f(&a.name.to_lowercase())).map(|a| (a.id.clone(), a.name.clone()));
-                match of(&|n| n == t).or_else(|| of(&|n| n.contains(&t))).filter(|_| !t.is_empty()) {
-                    Some((id, _)) => self.set(|c| c.general.recorder = id),
-                    None if t.is_empty() => {}
-                    None => self.say("Screen recorder", "There is no app of that name"),
-                }
-            }
+            Field::Recorder => self.choose_app(&t, "Screen recorder", |c, id| c.general.recorder = id),
+            Field::Shooter => self.choose_app(&t, "Screenshots", |c, id| c.tools.screenshot = id),
+            Field::Mirror => self.choose_app(&t, "Screen mirroring", |c, id| c.tools.mirror = id),
+            Field::ShotKeys => self.choose_keys(t, |c, k| c.tools.screenshot_keys = k),
+            Field::RecordStart => self.choose_keys(t, |c, k| c.tools.record_start = k),
+            Field::RecordPause => self.choose_keys(t, |c, k| c.tools.record_pause = k),
+            Field::RecordSave => self.choose_keys(t, |c, k| c.tools.record_save = k),
             Field::GlassColour => self.set(|c| c.look.glass_colour = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.

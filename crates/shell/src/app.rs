@@ -126,6 +126,9 @@ pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
+    /// Only once the user has asked for it.
+    pub phone: Option<Sender<smooth_platform::phone::Cmd>>,
+    pub record: Option<Sender<smooth_platform::record::Cmd>>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
     pub light: Sender<power::Cmd>,
@@ -273,6 +276,8 @@ impl App {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
+            phone: st.cfg.tools.phone.then(|| smooth_platform::phone::start(link.post(Msg::Phone))),
+            record: None,
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
@@ -522,13 +527,13 @@ impl App {
             self.cancel(Tick::Stats);
         }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let home = self.shown.panel.as_ref().is_some_and(|p| shows_song(&p.what));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if self.st.rec.is_some_and(|r| !r.paused()) || home && playing {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -568,7 +573,7 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| shows_song(&p.what)) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -1023,6 +1028,8 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
+            Msg::Phone(e) => self.phone_says(e),
+            Msg::Recording(e) => self.recording(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1639,7 +1646,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code || st.rec.is_some())
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1731,7 +1738,7 @@ impl App {
         });
         let mac = self.st.cfg.mac.on;
         let island = match &what {
-            What::Windows(_) | What::Start if mac => Island::Apps,
+            What::Windows(_) | What::Start | What::Phone if mac => Island::Apps,
             _ if mac => Island::MenuBar,
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
@@ -1902,9 +1909,17 @@ impl App {
                     _ => {}
                 }
                 let c = &self.st.cfg;
-                for (f, t) in
-                    [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Accent, &c.look.accent), (Field::GlassColour, &c.look.glass_colour), (Field::Github, &c.feeds.github)]
-                {
+                for (f, t) in [
+                    (Field::Name, &c.general.name),
+                    (Field::Font, &c.look.font),
+                    (Field::Accent, &c.look.accent),
+                    (Field::GlassColour, &c.look.glass_colour),
+                    (Field::Github, &c.feeds.github),
+                    (Field::ShotKeys, &c.tools.screenshot_keys),
+                    (Field::RecordStart, &c.tools.record_start),
+                    (Field::RecordPause, &c.tools.record_pause),
+                    (Field::RecordSave, &c.tools.record_save),
+                ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2345,6 +2360,9 @@ impl App {
             self.st.notes.clear();
             self.st.notes_denied = false;
         }
+        if was.tools.phone != now.tools.phone {
+            self.listen_to_phone(now.tools.phone);
+        }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
@@ -2411,6 +2429,9 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
+        // A video without its end cannot be played.
+        self.to.record = None;
+        smooth_platform::record::settle(Duration::from_secs(8));
         audio::stop_listening();
         keys::stop();
         tray::stop();
@@ -2435,6 +2456,10 @@ impl App {
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
 /// instead of opening Smooth's bar and Start menu underneath it.
+/// Panels with a line that moves along with the song.
+fn shows_song(w: &What) -> bool {
+    matches!(w, What::Home | What::Quick(Quick::Main))
+}
 /// The colour the whole bar takes from what is playing, if that is wanted.
 fn music(st: &State) -> Option<Color> {
     let playing = st.cfg.look.music_bar && st.track.as_ref().is_some_and(|t| t.playing);

@@ -55,6 +55,45 @@ fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
 }
 
+fn on_desktop() -> Option<PathBuf> {
+    Some(apps::desktop()?.join("Smooth.lnk"))
+}
+
+/// Which copy was only to be run, in the words of `this`.
+fn portable() -> PathBuf {
+    util::data_dir().join("portable.txt")
+}
+fn this() -> String {
+    format!("{} {}", exe().display(), env!("CARGO_PKG_VERSION"))
+}
+/// Somebody has opened a copy that is not the installed one, most likely right after the download. `true`: it goes
+/// on from there, and this one can end.
+pub fn offer() -> bool {
+    let to = home().join("smooth.exe");
+    if exe() == to || std::env::var_os("SMOOTH_TEST").is_some() || std::fs::read_to_string(portable()).is_ok_and(|p| p == this()) {
+        return false;
+    }
+    let there = util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").filter(|_| to.exists());
+    let text = match &there {
+        Some(v) => format!("Smooth {v} is installed on this computer.\n\nReplace it with this copy, version {}? Your settings stay.\n\nNo: only run this copy.", env!("CARGO_PKG_VERSION")),
+        None => "Install Smooth on this computer?\n\nIt goes to your programs, with an icon on the desktop and in Start, and can be removed under Installed apps. No administrator is needed.\n\nNo: only run it from here.".into(),
+    };
+    match unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Smooth Setup"), MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) } {
+        IDYES => {
+            if let Err(e) = install() {
+                failed(&e);
+            }
+            true
+        }
+        IDNO => {
+            let _ = std::fs::create_dir_all(util::data_dir());
+            let _ = std::fs::write(portable(), this());
+            false
+        }
+        _ => true,
+    }
+}
+
 /// Ask the running copy to leave, and wait until its file is free.
 fn stop(file: &Path) -> Done {
     call(Call::Quit);
@@ -79,6 +118,10 @@ pub fn install() -> Done {
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
+    if let Some(d) = on_desktop() {
+        // Nice to have, and some companies do not allow it.
+        let _ = apps::write_link(&d, &path, "", tr("A shell for Windows 11"));
+    }
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),
@@ -132,6 +175,9 @@ pub fn uninstall() -> Done {
     }
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
+    if let Some(d) = on_desktop() {
+        let _ = std::fs::remove_file(d);
+    }
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.

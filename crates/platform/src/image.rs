@@ -167,6 +167,25 @@ pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
         (n != 0).then_some(Pixels { w: w as u32, h: h as u32, bgra })
     }
 }
+/// A screen as everybody sees it, whatever lies on it.
+pub fn screen(m: &crate::util::Monitor) -> Option<Pixels> {
+    unsafe {
+        let dc = GetDC(None);
+        let to = CreateCompatibleDC(Some(dc));
+        let b = CreateCompatibleBitmap(dc, m.w, m.h);
+        let old = SelectObject(to, b.into());
+        let done = BitBlt(to, 0, 0, m.w, m.h, Some(dc), m.x, m.y, SRCCOPY | CAPTUREBLT);
+        SelectObject(to, old);
+        let mut p = done.is_ok().then(|| from_hbitmap(b)).flatten();
+        let _ = DeleteObject(b.into());
+        let _ = DeleteDC(to);
+        ReleaseDC(None, dc);
+        if let Some(p) = &mut p {
+            p.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|q| q[3] = 255);
+        }
+        p
+    }
+}
 fn premultiply(p: &mut Pixels) {
     for q in p.bgra.as_chunks_mut::<4>().0 {
         let a = q[3] as u32;

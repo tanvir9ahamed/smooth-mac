@@ -5,8 +5,9 @@ use crate::Post;
 use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -149,7 +150,11 @@ impl Lister {
                 }
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
+                let minimized = unsafe { IsIconic(h).as_bool() };
+                if !minimized {
+                    forget(id(h));
+                }
+                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized, monitor })
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
@@ -201,17 +206,90 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+/// How a window was when we put it away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Kept {
+    maximized: bool,
+    place: RECT,
+    /// Where it goes when it is neither maximised nor snapped. Another one means that somebody has moved it since.
+    normal: RECT,
+    at: Instant,
+}
+static KEPT: Mutex<BTreeMap<isize, Kept>> = Mutex::new(BTreeMap::new());
+
+fn placement(w: HWND) -> Option<WINDOWPLACEMENT> {
+    let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    unsafe { GetWindowPlacement(w, &mut p).ok()? };
+    Some(p)
+}
+fn place_of(w: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(w, &mut r).ok()? };
+    Some(r)
+}
+fn keep(h: isize) {
+    let w = hwnd(h);
+    if unsafe { IsIconic(w).as_bool() } {
+        return;
+    }
+    if let (Some(p), Some(place)) = (placement(w), place_of(w)) {
+        let maximized = unsafe { IsZoomed(w).as_bool() };
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(h, Kept { maximized, place, normal: p.rcNormalPosition, at: Instant::now() });
+    }
+}
+/// It is there again, by our hand or another: what it was before is of no use any more.
+fn forget(h: isize) {
+    let mut all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    // It takes a moment until a window is really away.
+    if all.get(&h).is_some_and(|k| k.at.elapsed() > Duration::from_secs(1)) {
+        all.remove(&h);
+    }
+}
+
+/// Bring it to the front, and back if it is minimised: as large and in the place it was before.
 pub fn activate(h: isize) {
+    let w = hwnd(h);
+    if !unsafe { IsIconic(w).as_bool() } {
+        return front(h);
+    }
+    let p = placement(w).unwrap_or_default();
+    let was = KEPT.lock().unwrap_or_else(|e| e.into_inner()).remove(&h).filter(|k| k.normal == p.rcNormalPosition);
+    let maximized = p.flags.contains(WPF_RESTORETOMAXIMIZED) || was.is_some_and(|k| k.maximized);
     unsafe {
-        let w = hwnd(h);
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
         // which brings them back as well.
-        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
+        if !ShowWindowAsync(w, if maximized { SW_SHOWMAXIMIZED } else { SW_RESTORE }).as_bool() {
             crate::util::foreground(w);
             SwitchToThisWindow(w, true);
+            return front(h);
         }
     }
-    front(h);
+    // To switch to a window that is still minimised restores it a second time, and that takes a large one
+    // down to its normal size. So its turn comes when it is there.
+    crate::util::thread("restore", move || unsafe {
+        let w = hwnd(h);
+        for _ in 0..200 {
+            if !IsIconic(w).as_bool() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        front(h);
+        std::thread::sleep(Duration::from_millis(250));
+        if IsIconic(w).as_bool() || !IsWindow(Some(w)).as_bool() {
+            return;
+        }
+        if maximized {
+            if !IsZoomed(w).as_bool() {
+                let _ = ShowWindowAsync(w, SW_SHOWMAXIMIZED);
+            }
+        } else if let Some(r) = was.map(|k| k.place).filter(|r| place_of(w).is_some_and(|now| now != *r)) {
+            // The screen it was on may be gone.
+            if !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
+                let _ = SetWindowPos(w, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+        }
+    });
 }
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
@@ -318,6 +396,7 @@ fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
 }
 pub fn minimize(h: isize) {
+    keep(h);
     unsafe {
         // A program that runs as administrator does not take this from us, but it does take the command of its own menu.
         if !ShowWindowAsync(hwnd(h), SW_MINIMIZE).as_bool() {
@@ -733,5 +812,64 @@ mod tests {
         assert!(!is_shell_overlay("CabinetWClass", r"C:\Windows\explorer.exe"));
         assert!(!is_shell_overlay("Chrome_WidgetWin_1", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!is_shell_overlay("GLFW30", r"C:\Program Files\Java\bin\javaw.exe"));
+    }
+}
+
+#[cfg(test)]
+mod away_and_back {
+    use super::*;
+    use std::sync::mpsc::channel;
+    unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        DefWindowProcW(h, m, w, l)
+    }
+    /// Needs a real desktop: `cargo test -p smooth-platform away -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_window_comes_back_as_it_went() {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || unsafe {
+            let c = WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: w!("SmoothAway"), ..Default::default() };
+            RegisterClassW(&c);
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("SmoothAway"), w!("Away"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 500, 400, None, None, None, None).unwrap();
+            tx.send(id(h)).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            }
+        });
+        let h = rx.recv().unwrap();
+        let w = hwnd(h);
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let there_and_back = |what: &str| {
+            nap(400);
+            let was = (unsafe { IsZoomed(w).as_bool() }, place_of(w));
+            for _ in 0..3 {
+                minimize(h);
+                nap(600);
+                assert!(unsafe { IsIconic(w).as_bool() }, "{what}: it did not go away");
+                activate(h);
+                nap(900);
+                assert_eq!((unsafe { IsZoomed(w).as_bool() }, place_of(w)), was, "{what}");
+            }
+        };
+        there_and_back("normal");
+        unsafe {
+            let _ = ShowWindowAsync(w, SW_SHOWMAXIMIZED);
+        }
+        there_and_back("maximised");
+        unsafe {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+            nap(400);
+            let screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut screen = screen;
+            let _ = GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut screen);
+            let r = screen.rcWork;
+            let _ = SetWindowPos(w, None, r.left, r.top, (r.right - r.left) / 2, r.bottom - r.top, SWP_NOZORDER);
+        }
+        there_and_back("half");
+        // As Windows does it, with Win+Left.
+        front(h);
+        crate::keys::chord("Win+Left");
+        there_and_back("snapped");
     }
 }

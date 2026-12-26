@@ -210,6 +210,42 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "network" => What::Quick(Quick::Network),
         "weather" => What::Weather,
+        "phone" | "phone-off" | "phone-pair" => {
+            use smooth_core::ancs::Item;
+            use smooth_platform::phone::{Phone, Stage};
+            st.cfg.tools.phone = name != "phone-off";
+            let now = os::util::now();
+            let item = |id, app: &str, title: &str, body: &str, call, ago| Item {
+                id,
+                app: String::new(),
+                name: app.into(),
+                title: title.into(),
+                body: body.into(),
+                call,
+                missed: false,
+                silent: false,
+                old: false,
+                yes: if call { "Answer".into() } else { String::new() },
+                no: if call { "Decline".into() } else { "Clear".into() },
+                at: now - ago,
+            };
+            st.phone = match name {
+                "phone" => Phone {
+                    stage: Stage::On,
+                    name: "Ada’s iPhone".into(),
+                    items: vec![
+                        item(1, "Phone", "Maria", "Incoming Call", true, 2),
+                        item(2, "WhatsApp", "Jan", "Are you coming to the harbour tonight? We leave at eight, bring the blue folder.", false, 240),
+                        item(3, "Messages", "Bank", "Your card was used at Café Central.", false, 4000),
+                        item(4, "Mail", "Release notes", "Version 0.7 is ready", false, 9000),
+                    ],
+                },
+                _ => Phone { stage: Stage::Alone, ..Default::default() },
+            };
+            What::Phone
+        }
+        "menu-shots" => What::Menu(Menu::Shots),
+        "menu-record" => What::Menu(Menu::Record),
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-mark" => What::Menu(Menu::Mark),
@@ -237,6 +273,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "copied" => st.copied = Some(("Meet at the harbour at eight, bring the blue folder".into(), soon)),
+                    "rec" | "paused" => st.rec = Some(Rec { own: true, past: Duration::from_secs(83), since: (mode == "rec").then(Instant::now), saving: false }),
+                    "call" | "ring" => {
+                        let note = os::notify::Note { id: 0, app: "Phone".into(), aumid: String::new(), title: "Maria".into(), body: "Incoming Call".into(), at: 0, face: None, link: None };
+                        st.toast = Some(Toast { note, until: soon, to: To::Phone(1, true) })
+                    }
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}

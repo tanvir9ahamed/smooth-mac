@@ -110,6 +110,27 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Shots => {
+            let set = |s: &str| Act::Shoot(Some(s.into()));
+            let mut v = vec![i(g::PICTURE, "A part of the screen", set("")), i(g::SCREEN, "This whole screen, with the bar", set(smooth_core::config::Tools::SCREEN))];
+            v.extend(st.shooters().into_iter().map(|a| i(g::CAMERA, &a.name, set(&a.id))));
+            v.extend([None, i(g::SETTINGS, "Choose the default…", Act::Open(What::Settings(Page::Home)))]);
+            v
+        }
+        Menu::Record => {
+            let one = st.displays.len() < 2;
+            let mut v: Vec<_> = st
+                .displays
+                .iter()
+                .enumerate()
+                .map(|(n, m)| {
+                    let name = if one { "This screen".to_string() } else { format!("Screen {}{}", n + 1, if m.primary { " (main)" } else { "" }) };
+                    i(g::RECORD, &format!("{name} · {}×{}", m.w, m.h), Act::RecordScreen(m.id))
+                })
+                .collect();
+            v.extend([None, i(g::SETTINGS, "Sound, microphone, other apps…", Act::Open(What::Settings(Page::Home)))]);
+            v
+        }
         Menu::Mark => vec![
             i(g::INFO, "About This PC", Act::Url("ms-settings:about".into())),
             None,

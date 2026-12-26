@@ -16,6 +16,7 @@ mod search;
 mod state;
 mod surface;
 mod take;
+mod tools;
 mod ui;
 mod uia;
 mod update;
@@ -28,7 +29,7 @@ use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smooth [option]
-  (nothing)     start, or open the settings of the running copy
+  (nothing)     start, or open the settings of the running copy; a downloaded copy offers to install itself
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
@@ -56,6 +57,7 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
+        "" if install::offer() => {}
         "" | "--try" => run(first == "--try"),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
