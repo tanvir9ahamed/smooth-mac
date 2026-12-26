@@ -410,6 +410,19 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
+            Act::Record => {
+                self.close(false);
+                let id = self.st.cfg.general.recorder.clone();
+                if self.st.apps.iter().any(|a| a.id == id) {
+                    self.app(&id, at.monitor);
+                } else {
+                    // Once our panel is gone and the program below has the keyboard again.
+                    util::thread("record", || {
+                        std::thread::sleep(Duration::from_millis(250));
+                        smooth_platform::keys::record_screen();
+                    });
+                }
+            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -607,7 +620,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Accent | Field::GlassColour | Field::Recorder | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -617,6 +630,17 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Accent => self.set(|c| c.look.accent = t),
+            Field::Recorder => {
+                let t = t.trim().to_lowercase();
+                let of = |f: &dyn Fn(&str) -> bool| self.st.apps.iter().find(|a| f(&a.name.to_lowercase())).map(|a| (a.id.clone(), a.name.clone()));
+                match of(&|n| n == t).or_else(|| of(&|n| n.contains(&t))).filter(|_| !t.is_empty()) {
+                    Some((id, _)) => self.set(|c| c.general.recorder = id),
+                    None if t.is_empty() => {}
+                    None => self.say("Screen recorder", "There is no app of that name"),
+                }
+            }
+            Field::GlassColour => self.set(|c| c.look.glass_colour = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

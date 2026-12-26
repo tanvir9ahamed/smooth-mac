@@ -327,6 +327,12 @@ fn mask_key() -> bool {
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
 }
+/// Win+Shift+R: Windows 11 asks what part of the screen to record.
+pub fn record_screen() {
+    let keys = [VK_LWIN, VK_LSHIFT, VK_R];
+    let all: Vec<INPUT> = keys.iter().map(|k| press(*k, false)).chain(keys.iter().rev().map(|k| press(*k, true))).collect();
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {

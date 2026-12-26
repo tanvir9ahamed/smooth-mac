@@ -198,6 +198,8 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// The colour the glass has from the music, if any.
+    music_glass: Option<Color>,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
@@ -308,6 +310,7 @@ impl App {
             active: false,
             tray_menu: None,
             covered: vec![],
+            music_glass: None,
             reached: vec![],
             revealed: None,
             game: false,
@@ -521,7 +524,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until), self.st.copied.as_ref().map(|c| c.1)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -578,6 +581,9 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                if self.st.copied.as_ref().is_some_and(|c| c.1 <= now) {
+                    self.st.copied = None;
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
@@ -935,6 +941,11 @@ impl App {
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
+                let now = music(&self.st);
+                if now != self.music_glass {
+                    self.look();
+                    self.after(Tick::Restyle, 25);
+                }
             }
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
@@ -1197,7 +1208,16 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.music_glass = music(&self.st);
+        let cfg = &self.st.cfg;
+        self.st.pal = match cfg.look.glass_colour.as_str() {
+            _ if self.music_glass.is_some() => Palette::coloured(dark, accent, cfg.look.tint, self.music_glass.unwrap(), cfg.look.colour_amount.max(0.35)),
+            "none" => Palette::new(dark, accent, cfg.look.tint),
+            c => {
+                let glass = if c == "accent" { accent } else { Color::parse(c).unwrap_or(self.st.accent) };
+                Palette::coloured(dark, accent, cfg.look.tint, glass, cfg.look.colour_amount)
+            }
+        };
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1224,8 +1244,15 @@ impl App {
     fn monitors(&self) -> Vec<util::Monitor> {
         let all = util::monitors();
         match self.run.screens {
-            0 if self.st.cfg.on_every_screen() => all,
-            0 => all.into_iter().take(1).collect(),
+            0 => {
+                let on: Vec<_> = all.iter().filter(|m| self.st.cfg.on_display(&m.name, m.primary)).cloned().collect();
+                // The only ones that were on may be unplugged.
+                if on.is_empty() {
+                    all.into_iter().take(1).collect()
+                } else {
+                    on
+                }
+            }
             bits => all.into_iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|m| m.1).collect(),
         }
     }
@@ -1239,6 +1266,7 @@ impl App {
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
+        self.st.displays = util::monitors();
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1255,6 +1283,13 @@ impl App {
             let now = self.monitors();
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
         };
+        // A screen that was left to Windows can come and go as well.
+        let others = util::monitors();
+        if same && others != self.st.displays {
+            self.st.displays = others;
+            self.dirty = topic::ALL;
+            self.hide_taskbars();
+        }
         if same {
             if self.gfx.recover() {
                 for s in &mut self.screens {
@@ -1281,6 +1316,7 @@ impl App {
             if self.failed >= GIVE_BACK {
                 self.take_over();
             } else {
+                self.hide_taskbars();
                 self.reserve();
             }
             self.failed = 0;
@@ -1325,14 +1361,23 @@ impl App {
             keys::stop();
         }
     }
+    /// Hide the taskbars of the screens Smooth is on. The others keep theirs.
+    fn hide_taskbars(&mut self) {
+        if self.run.trial || !self.st.cfg.general.replace_taskbar {
+            return;
+        }
+        let ours: Vec<isize> = self.screens.iter().map(|s| s.m.id).collect();
+        let all = util::monitors().iter().all(|m| ours.contains(&m.id));
+        taskbar::hide((!all).then_some(ours));
+        self.after(Tick::Cover, 500);
+    }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         self.take_keys();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         if on && g.replace_taskbar {
-            taskbar::hide();
-            self.after(Tick::Cover, 500);
+            self.hide_taskbars();
             // Better before there is a tray host of ours in between, but not at any price.
             taskbar::finish(Duration::from_millis(300));
             tray::start(self.link.post(Msg::Tray));
@@ -1762,7 +1807,9 @@ impl App {
                     _ => {}
                 }
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in
+                    [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Accent, &c.look.accent), (Field::GlassColour, &c.look.glass_colour), (Field::Github, &c.feeds.github)]
+                {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2150,12 +2197,18 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens || was.mac.on != now.mac.on {
+        if was.general.size != now.general.size
+            || was.bar.edge != now.bar.edge
+            || was.bar.all_screens != now.bar.all_screens
+            || was.general.off_displays != now.general.off_displays
+            || was.mac.on != now.mac.on
+        {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
             if let Some(p) = open {
-                self.open(p.what, Some(p.monitor), None);
+                let there = self.screens.iter().any(|s| s.m.id == p.monitor);
+                self.open(p.what, there.then_some(p.monitor), None);
             }
         }
         let g = |c: &Config| {
@@ -2271,6 +2324,12 @@ impl App {
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
 /// instead of opening Smooth's bar and Start menu underneath it.
+/// The colour the whole bar takes from what is playing, if that is wanted.
+fn music(st: &State) -> Option<Color> {
+    let playing = st.cfg.look.music_bar && st.track.as_ref().is_some_and(|t| t.playing);
+    st.cover.as_ref().and_then(|c| c.2).filter(|_| playing)
+}
+
 fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: bool, front_is_shell_overlay: bool) -> bool {
     enabled && (covered && front_is_game || was_game && front_is_shell_overlay)
 }

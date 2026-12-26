@@ -324,13 +324,16 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            themes(l);
             accent(l);
+            glass_colour(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            l.toggle("Whole bar in the colour of the music", "While something plays", cfg.look.music_bar, |c| c.look.music_bar ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -339,8 +342,13 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Position"));
             if !mac {
                 l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
-                l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+                l.pick(
+                    "Arrangement",
+                    if cfg.bar.arrange == Arrange::Spread { "Left and right of the pill, out to the edges" } else { "" },
+                    picks!(cfg.bar.arrange, bar.arrange; "Left and right" => Arrange::Spread, "In the middle" => Arrange::Together),
+                );
             }
+            displays(l);
             if cfg.on_every_screen() {
                 l.pick(
                     tr("Open apps"),
@@ -367,7 +375,7 @@ fn rows(l: &mut List, p: Page) {
                 l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
                 for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                     let on = cfg.bar.order.contains(&i);
-                    l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                    l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.add(i) })));
                 }
                 if cfg.bar.order.contains(&Island::Disk) {
                     l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
@@ -400,6 +408,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            recorder(l);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -420,8 +429,24 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-            l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
-            l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
+            l.section("Dynamic Island");
+            l.toggle("Show notifications", "The pill grows for them and shrinks again", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            if cfg.alerts.in_pill {
+                let s = cfg.alerts.seconds;
+                percent_slider(l, "For how long", format!("{s} s"), (s as f32 - 1.0) / 29.0, Slide::NoteTime);
+                l.pick("Size", "", picks!(cfg.alerts.size, alerts.size; "Small" => NoteSize::Compact, "Normal" => NoteSize::Normal, "Large" => NoteSize::Large));
+            }
+            l.toggle("Timer", "Counts down there while one runs", cfg.alerts.timer, |c| c.alerts.timer ^= true);
+            l.toggle("Copied text", if cfg.feeds.clipboard { "Shows what you have just copied" } else { "Needs “Remember what I copy”, under Privacy" }, cfg.alerts.copied, |c| {
+                c.alerts.copied ^= true
+            });
+            if cfg.alerts.copied {
+                let s = cfg.alerts.copied_seconds;
+                percent_slider(l, "Copied text stays for", format!("{s} s"), (s as f32 - 1.0) / 9.0, Slide::CopiedTime);
+            }
+            l.toggle("Music", "Title, cover and sound waves", cfg.alerts.music, |c| c.alerts.music ^= true);
+            l.toggle("Island in the colour of the music", "Taken from the album cover", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            l.toggle("Whole bar in the colour of the music", "While something plays", cfg.look.music_bar, |c| c.look.music_bar ^= true);
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
             l.section("T3 Code");
@@ -530,7 +555,7 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
             let on = cfg.bar.order.contains(&Island::Ai);
-            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.order.push(Island::Ai) })));
+            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.add(Island::Ai) })));
             l.section(tr("Notifications"));
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }
@@ -597,11 +622,12 @@ fn mac_rows(l: &mut List) {
     let st = l.ui.st;
     let (cfg, m) = (&st.cfg, &st.cfg.mac);
     l.section("Mac mode");
-    l.toggle("Mac mode", "A menu bar at the top and a Dock at the bottom of every screen", m.on, |c| c.mac.on ^= true);
+    l.toggle("Mac mode", "A menu bar at the top and a Dock at the bottom of the screen", m.on, |c| c.mac.on ^= true);
     if !m.on {
         l.note("Your islands stay as they are and come back when you switch this off.");
         return;
     }
+    displays(l);
     l.section("Dock");
     percent_slider(l, "Size", format!("{} px", m.dock_size as u32), (m.dock_size - Mac::DOCK_MIN) / (Mac::DOCK_MAX - Mac::DOCK_MIN), Slide::DockSize);
     l.toggle("Magnification", "Icons grow under the pointer", cfg.bar.magnify, |c| c.bar.magnify ^= true);
@@ -713,6 +739,7 @@ fn system(l: &mut List, p: Page) {
             more(l, "Input and effects", "sound");
         }
         Page::Displays => {
+            displays(l);
             l.section("Brightness");
             if st.screens.is_empty() {
                 l.note("None of your screens lets its brightness be changed from here.");
@@ -748,37 +775,134 @@ fn system(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
-fn accent(l: &mut List) {
+/// What the button in quick settings records the screen with.
+fn recorder(l: &mut List) {
     let st = l.ui.st;
-    let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
+    let cur = &st.cfg.general.recorder;
+    let known = st.recorders();
+    l.section("Screen recorder");
+    let own = !known.iter().any(|a| a.id == *cur);
+    l.switch("Windows (Win + Shift + R)", "Built into Windows 11", own, if own { Act::None } else { Act::Set(Rc::new(|c| c.general.recorder.clear())) });
+    for a in known {
+        let (on, id) = (a.id == *cur, a.id.clone());
+        l.switch(&a.name, "", on, if on { Act::None } else { Act::Set(Rc::new(move |c| c.general.recorder = id.clone())) });
+    }
+    l.field("Another app", "Its name as in Start, then Enter", Field::Recorder, "OBS");
+    l.note("The Record button is in Control Centre, next to the clock.");
+}
+
+/// Which screens are Smooth's, and which keep the taskbar of Windows.
+fn displays(l: &mut List) {
+    let st = l.ui.st;
+    if st.displays.len() < 2 {
+        return;
+    }
+    l.section("Use Smooth on");
+    let all: Rc<Vec<(String, bool)>> = Rc::new(st.displays.iter().map(|m| (m.name.clone(), m.primary)).collect());
+    for (n, m) in st.displays.iter().enumerate() {
+        let on = st.cfg.on_display(&m.name, m.primary);
+        let title = format!("Display {}{}", n + 1, if m.primary { " (main)" } else { "" });
+        let sub = format!(
+            "{} × {} · {}",
+            m.w,
+            m.h,
+            if on {
+                if st.cfg.mac.on {
+                    "Mac mode"
+                } else {
+                    "Smooth"
+                }
+            } else {
+                "Windows taskbar"
+            }
+        );
+        let (all, name) = (all.clone(), m.name.clone());
+        l.switch(&title, &sub, on, Act::Set(Rc::new(move |c| c.switch_display(&all, &name))));
+    }
+    l.note("A display that is off keeps the normal Windows taskbar. At least one stays on.");
+}
+
+/// Accent and glass that go well together.
+const THEMES: [(&str, &str, &str); 9] = [
+    ("Follow the wallpaper", "", ""),
+    ("Ocean", "#38bdf8", "#0369a1"),
+    ("Midnight", "#818cf8", "#312e81"),
+    ("Grape", "#c084fc", "#7e22ce"),
+    ("Rose", "#fb7185", "#be185d"),
+    ("Sunset", "#fb923c", "#c2410c"),
+    ("Forest", "#4ade80", "#15803d"),
+    ("Mint", "#2dd4bf", "#0f766e"),
+    ("Graphite", "#d4d4d8", "#808080"),
+];
+
+fn themes(l: &mut List) {
+    let st = l.ui.st;
+    let look = &st.cfg.look;
+    let Some(q) = l.row("Colour theme", THEMES.iter().find(|t| (t.1, t.2) == (look.accent.as_str(), look.glass_colour.as_str())).map_or("Your own", |t| t.0), 31.0 * THEMES.len() as f32 + 11.0) else {
+        return;
+    };
     let c = l.ui.c;
-    let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
-    let mut x = q.right();
-    for hex in choices.iter().rev() {
-        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
-        x -= 31.0;
-        let letter = match *hex {
-            "" => "A",
-            "windows" => "W",
-            _ => "",
-        };
-        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
-        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        if !letter.is_empty() {
-            l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));
+    let mut x = q.right() - 31.0 * THEMES.len() as f32;
+    for (name, accent, glass) in THEMES {
+        let r = rect(x + 3.0, q.cy() - 13.0, 26.0, 26.0);
+        x += 31.0;
+        let parse = |s| Color::parse(s).unwrap_or(st.accent);
+        // The glass around, the accent within.
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, if glass.is_empty() { smooth_core::color::Palette::coloured(st.pal.dark, st.accent, 0.9, st.accent, 1.0).solid } else { parse(glass) });
+        l.ui.p.circle(r.cx(), r.cy(), 5.5, parse(accent));
+        if accent.is_empty() {
+            l.ui.center("A", r, 9.0, 600, smooth_core::color::rgb(0x101014));
         }
-        if *hex == cur {
+        let on = (accent, glass) == (look.accent.as_str(), look.glass_colour.as_str());
+        if on {
             l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
-        let v = hex.to_string();
-        let name = match *hex {
-            "" => tr("Automatic"),
-            "windows" => tr("As in Windows"),
-            _ => hex,
-        };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| (c.look.accent, c.look.glass_colour) = (accent.into(), glass.into())))).role = Role::Radio(on);
+    }
+}
+
+/// A row of colours to choose from: value, letter on it, name, colour.
+fn swatches(l: &mut List, title: &str, sub: &str, cur: &str, choices: &[(&str, &str, &str, Color)], set: fn(&mut Config, String)) {
+    let Some(q) = l.row(title, sub, 31.0 * choices.len() as f32 + 11.0) else { return };
+    let c = l.ui.c;
+    let mut x = q.right();
+    for (value, letter, name, col) in choices.iter().rev() {
+        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 31.0;
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, *col);
+        if !letter.is_empty() {
+            let ink = if col.luminance() > 0.18 { smooth_core::color::rgb(0x101014) } else { Color::WHITE };
+            l.ui.center(letter, r, 11.0, 600, ink);
+        }
+        if *value == cur {
+            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        }
+        let v = value.to_string();
+        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| set(c, v.clone())))).role = Role::Radio(*value == cur);
+    }
+}
+
+const COLOURS: [&str; 8] = ["#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
+
+fn accent(l: &mut List) {
+    let st = l.ui.st;
+    let windows = st.look.accent.map_or(st.accent, |c| smooth_core::color::readable(smooth_core::color::rgb(c)));
+    let mut all = vec![("", "A", tr("Automatic"), st.accent), ("windows", "W", tr("As in Windows"), windows)];
+    all.extend(COLOURS.map(|h| (h, "", h, Color::parse(h).unwrap_or(st.accent))));
+    swatches(l, tr("Accent"), tr("Automatic follows the wallpaper"), &st.cfg.look.accent, &all, |c, v| c.look.accent = v);
+    l.field("Your own accent", "A code such as #0a84ff", Field::Accent, "#rrggbb");
+}
+
+/// The colour of the bar, the Dock and the panels.
+fn glass_colour(l: &mut List) {
+    let st = l.ui.st;
+    let look = &st.cfg.look;
+    let mut all = vec![("", "A", "From the wallpaper", st.accent), ("accent", "=", "Same as the accent", st.pal.accent), ("none", "–", "No colour", smooth_core::color::rgb(0x3a3a40))];
+    all.extend(COLOURS.map(|h| (h, "", h, Color::parse(h).unwrap_or(st.accent))));
+    swatches(l, "Bar colour", "A: follows the wallpaper", &look.glass_colour, &all, |c, v| c.look.glass_colour = v);
+    l.field("Your own bar colour", "A code such as #1e3a8a", Field::GlassColour, "#rrggbb");
+    if look.glass_colour != "none" {
+        percent_slider(l, "Amount of colour", super::bar::percent(look.colour_amount), look.colour_amount, Slide::Colour);
     }
 }
 

@@ -233,6 +233,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
+                    "copied" => st.copied = Some(("Meet at the harbour at eight, bring the blue folder".into(), soon)),
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
@@ -527,12 +528,14 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
     }
-    st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
+    st.pal = Palette::coloured(dark, st.accent, st.cfg.look.tint, st.accent, st.cfg.look.colour_amount);
+    st.displays = [(0, 1920, 1080), (1920, 2560, 1440)].map(|(x, w, h)| os::util::Monitor { id: x as isize, name: format!("D{x}"), x, y: 0, w, h, scale: 1.0, primary: x == 0 }).into();
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),
         app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Notepad", ""),
         app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Calculator", ""),
+        app("obs", "OBS Studio", ""),
         app("Microsoft.Paint_8wekyb3d8bbwe!App", "Paint", ""),
         app("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Terminal", ""),
         app("MSEdge", "Microsoft Edge", ""),

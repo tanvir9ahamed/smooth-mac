@@ -146,6 +146,28 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// With the glass itself in a colour, which text can still be read on. `amount`: 0 – 1.
+    pub fn coloured(dark: bool, accent: Color, strength: f32, glass: Color, amount: f32) -> Self {
+        let mut p = Self::new(dark, accent, strength);
+        let (h, s, _) = glass.hsl();
+        // A grey stays grey.
+        let (k, s) = (amount.clamp(0.0, 1.0), (s * 1.6).min(1.0));
+        let to = |a: f32, b: f32| a + (b - a) * k;
+        let (from, solid) = (p.tint, p.solid);
+        let (base, deep) = if dark {
+            (Color::from_hsl(h, to(0.16, 0.62) * s, to(0.075, 0.20)), Color::from_hsl(h, to(0.20, 0.66) * s, to(0.055, 0.14)))
+        } else {
+            (Color::from_hsl(h, to(0.30, 0.85) * s, to(0.97, 0.86)), Color::from_hsl(h, to(0.33, 0.80) * s, to(0.93, 0.80)))
+        };
+        p.tint = (base.alpha(from.0.a), deep.alpha(from.1.a));
+        p.solid = base.mix(deep, 0.5).alpha(solid.a);
+        if !dark {
+            while p.accent.contrast(p.solid) < 4.5 && p.accent.luminance() > 0.001 {
+                p.accent = p.accent.mix(Color::BLACK, 0.06);
+            }
+        }
+        p
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -208,6 +230,22 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_can_be_read_on_coloured_glass() {
+        for dark in [true, false] {
+            for h in (0..360).step_by(15) {
+                for k in [0.0, 0.5, 1.0] {
+                    let glass = Color::from_hsl(h as f32, 0.9, 0.6);
+                    let p = Palette::coloured(dark, vivid(glass), 0.6, glass, k);
+                    for on in [p.tint.0.alpha(1.0), p.tint.1.alpha(1.0), p.solid] {
+                        assert!(p.text.contrast(on) >= 7.0, "{dark} {h} {k}: {}", p.text.contrast(on));
+                    }
+                }
+            }
+        }
+        let grey = Palette::coloured(true, rgb(0x7aa2f7), 0.6, rgb(0x808080), 1.0).solid;
+        assert!(grey.hsl().1 < 0.02);
+    }
     #[test]
     fn hsl_round_trip() {
         for c in [0x336699, 0xffcc00, 0x10ff80, 0x7f7f7f, 0xd76689] {

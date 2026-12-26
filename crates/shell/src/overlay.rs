@@ -150,6 +150,7 @@ pub struct Overlay {
     /// At the top and at the bottom.
     strips: [Option<Strip>; 2],
     strip_at: Option<Instant>,
+    strip_tries: u8,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -219,6 +220,7 @@ impl Overlay {
             thumbs_for: vec![],
             strips: [None, None],
             strip_at: None,
+            strip_tries: 0,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -305,7 +307,13 @@ impl Overlay {
         let (top, bottom) = layout::strips(st);
         let bare = |w, at_top, height: f32| smooth_platform::taskbar::strip_uncovered(w, &self.m, at_top, (height * self.scale).round() as i32);
         if smooth_platform::taskbar::work_area(self.m.id).is_some_and(|w| bare(w, true, top) || bare(w, false, bottom)) {
-            self.reserve(st, true);
+            // Every attempt moves the windows and wakes Explorer. If it does not listen, asking for ever does not help.
+            if self.strip_tries < 4 {
+                self.strip_tries += 1;
+                self.reserve(st, true);
+            }
+        } else {
+            self.strip_tries = 0;
         }
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
@@ -320,6 +328,7 @@ impl Overlay {
     pub fn forget_strip(&mut self) {
         self.strips = [None, None];
         self.strip_at = None;
+        self.strip_tries = 0;
     }
 
     /// Bring everything on this screen in line with the state.

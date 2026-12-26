@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Arrange, Edge, Island};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -41,8 +41,9 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
+    let spread = st.cfg.bar.arrange == Arrange::Spread;
     // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
-    let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
+    let corner = items.pop_if(|i| i.kind == Island::ShowDesktop && !spread).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
     let mut placed = row(&items, ctx.w, GAP);
     let corner = corner.filter(|c| {
         let room = placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x);
@@ -52,7 +53,9 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
         room
     });
-    if let Some((i, s)) = grown {
+    if spread {
+        placed = sides(items, ctx.w, grown.map(|(i, s)| (i, s.0)));
+    } else if let Some((i, s)) = grown {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
         let hold = match at.cmp(&mid) {
@@ -79,7 +82,45 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
-/// Mac mode: the menu bar, the Dock, and the pill below the clock while it has something to say.
+/// What comes before the pill starts at the left edge, what comes after it ends at the right one, and the pill is in
+/// the middle as long as they leave it there. `grown`: an island that is as wide as its panel now.
+fn sides(mut items: Vec<Item<Island>>, w: f32, grown: Option<(Island, f32)>) -> Vec<Placed<Island>> {
+    if let Some((i, wide)) = grown {
+        items.iter_mut().filter(|x| x.kind == i).for_each(|x| x.w = wide);
+        // Whatever finds no room next to a panel leaves: the widgets first, the pill last.
+        while items.iter().map(|i| i.w + GAP).sum::<f32>() - GAP > w - 2.0 * MARGIN {
+            let worth = |k: Island| match k {
+                Island::Pill => 3,
+                Island::Status => 2,
+                Island::Apps => 1,
+                _ => 0,
+            };
+            let Some(out) = items.iter().map(|x| x.kind).filter(|k| *k != i).min_by_key(|k| worth(*k)) else { break };
+            items.retain(|x| x.kind != out);
+        }
+    }
+    let mid = items.iter().position(|i| i.kind == Island::Pill).unwrap_or(items.len());
+    let mut placed: Vec<Placed<Island>> = vec![];
+    let mut x = MARGIN;
+    for i in &items[..mid] {
+        placed.push(Placed { kind: i.kind, x, w: i.w });
+        x += i.w + GAP;
+    }
+    let mut right = (w - MARGIN).floor();
+    let after = items.get(mid + 1..).unwrap_or_default();
+    let mut end: Vec<_> = vec![];
+    for i in after.iter().rev() {
+        end.push(Placed { kind: i.kind, x: (right - i.w).floor(), w: i.w });
+        right = (right - i.w).floor() - GAP;
+    }
+    if let Some(p) = items.get(mid) {
+        placed.push(Placed { kind: p.kind, x: ((w - p.w) / 2.0).round().min(right - p.w).max(x), w: p.w });
+    }
+    placed.extend(end.into_iter().rev());
+    placed
+}
+
+/// Mac mode: the menu bar, the Dock, and the pill in the middle below it while it has something to say.
 fn desktop(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
     let slot = bar::slot(st);
     let room = ctx.w - 2.0 * MARGIN - bar::dock_extras(st) - DOCK_PAD;
@@ -88,7 +129,7 @@ fn desktop(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
     let mut v = vec![(Island::MenuBar, rect(0.0, 0.0, ctx.w, MENU_H)), (Island::Apps, rect(((ctx.w - w) / 2.0).round(), ctx.h - DOCK_GAP - h, w, h))];
     if bar::speaks(st) {
         let (w, h) = bar::size(st, sh, *ctx, Island::Pill);
-        v.push((Island::Pill, rect(ctx.w - w - 12.0, MENU_H + 10.0, w, h)));
+        v.push((Island::Pill, rect(((ctx.w - w) / 2.0).round(), MENU_H + 6.0, w, h)));
     }
     v
 }
@@ -254,9 +295,34 @@ mod tests {
         }
     }
     #[test]
+    fn apps_go_left_and_the_clock_to_the_right_corner() {
+        let sh = shared();
+        for w in [2560.0, 1920.0, 1366.0, 1080.0] {
+            let (mut ctx, st) = screen(w, 900.0);
+            let v = islands(&st, &sh, &mut ctx, None);
+            assert_eq!((v[0].0, v[0].1.x), (Island::Apps, MARGIN));
+            let last = v[v.len() - 1];
+            assert_eq!(last.0, Island::Status);
+            assert!((w - MARGIN - 1.0..=w - MARGIN).contains(&last.1.right()));
+            assert!(v.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "nothing overlaps on {w}: {v:?}");
+            if w > 1900.0 {
+                let pill = v.iter().find(|i| i.0 == Island::Pill).unwrap().1;
+                assert!((pill.cx() - w / 2.0).abs() <= 1.0);
+                assert!([Island::Memory, Island::Network].iter().all(|k| v.iter().any(|i| i.0 == *k && i.1.x > w / 2.0)));
+            }
+            for i in [Island::Apps, Island::Pill, Island::Status] {
+                let v = islands(&st, &sh, &mut ctx, Some((i, (640.0, 500.0))));
+                assert!(v.iter().any(|x| x.0 == i && x.1.w == 640.0));
+                assert!(v[0].1.x >= MARGIN - 0.01 && v[v.len() - 1].1.right() <= w - MARGIN + 0.01);
+                assert!(v.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "{i:?} on {w}: {v:?}");
+            }
+        }
+    }
+    #[test]
     fn the_button_for_the_desktop_goes_to_the_corner() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1536.4, 864.0);
+        st.cfg.bar.arrange = Arrange::Together;
         let before = islands(&st, &sh, &mut ctx, None);
         st.cfg.bar.order.push(Island::ShowDesktop);
         let mut after = islands(&st, &sh, &mut ctx, None);
@@ -309,6 +375,7 @@ mod tests {
     fn a_full_bar_gives_up_widgets_before_apps() {
         let sh = shared();
         let mut st = screen(0.0, 0.0).1;
+        st.cfg.bar.arrange = Arrange::Together;
         // One that may stand apart from the row has a test of its own.
         st.cfg.bar.order = Island::ALL.iter().copied().filter(|i| !matches!(i, Island::ShowDesktop | Island::MenuBar)).collect();
         for w in [1920.0, 1366.0, 1080.0, 800.0] {

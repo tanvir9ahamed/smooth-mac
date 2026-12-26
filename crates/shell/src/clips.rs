@@ -82,6 +82,13 @@ impl App {
                 self.forget_pictures(gone);
             }
         }
+        if let (StashKind::Text(t), true) = (&c.kind, self.st.cfg.alerts.copied) {
+            let start: String = t.split_whitespace().take(12).collect::<Vec<_>>().join(" ").chars().take(80).collect();
+            if !start.is_empty() {
+                self.st.copied = Some((start, Instant::now() + Duration::from_secs(self.st.cfg.alerts.copied_seconds as u64)));
+                self.dirty |= topic::PILL;
+            }
+        }
         self.keep_as(c.kind, c.picture);
         let Some(id) = self.st.stash.items.first().map(|i| i.id) else { return };
         if editing {

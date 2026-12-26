@@ -17,6 +17,10 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// `Spread`: what comes before the pill is on the left of the screen, what comes after it on the right.
+    Arrange { Spread, Together }
+);
+choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
     AppsOn { Everywhere, MainAndOwn, Own }
@@ -48,6 +52,10 @@ choice!(
 choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
+);
+choice!(
+    /// How large the pill gets for a notification.
+    NoteSize { Normal, Compact, Large }
 );
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
@@ -156,6 +164,10 @@ pub struct General {
     pub name: String,
     pub size: Size,
     pub replace_taskbar: bool,
+    /// Names of the screens that are left to Windows and its taskbar.
+    pub off_displays: Vec<String>,
+    /// Id of the app that records the screen; empty for what Windows has.
+    pub recorder: String,
     pub win_key: bool,
     pub alt_tab: bool,
     pub media_keys: bool,
@@ -177,17 +189,24 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// What the glass of the bar and the panels is coloured with: empty for the wallpaper, `accent`, `none`, or `#rrggbb`.
+    pub glass_colour: String,
+    /// How much of that colour, 0 – 1.
+    pub colour_amount: f32,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    /// The whole bar takes the colour of the album cover while music plays, not only the pill.
+    pub music_bar: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    pub arrange: Arrange,
     pub order: Vec<Island>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
@@ -219,10 +238,24 @@ impl Bar {
         } else {
             self.tray_pins.push(key.to_owned());
             if !self.order.contains(&Island::Tray) {
-                let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
+                self.add(Island::Tray);
             }
         }
+    }
+    /// Next to the clock, which keeps its corner.
+    pub fn add(&mut self, i: Island) {
+        let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+        self.order.insert(at, i);
+    }
+    /// The order of a version that had everything in the middle, for the sides of the screen: apps on the left,
+    /// numbers on the right, the clock at the very end.
+    fn spread(&mut self) {
+        use Island::*;
+        let had = std::mem::take(&mut self.order);
+        let rest = had.iter().copied().filter(|i| !matches!(i, Apps | Ai | Pill | Network | Tray | Status));
+        let ai = had.iter().copied().filter(|i| *i == Ai);
+        let tray = had.iter().copied().filter(|i| *i == Tray);
+        self.order = [Apps].into_iter().chain(ai).chain([Pill]).chain(rest).chain([Network]).chain(tray).chain([Status]).collect();
     }
 }
 
@@ -327,6 +360,12 @@ pub struct Alerts {
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     pub muted: Vec<String>,
+    pub size: NoteSize,
+    /// What else the pill tells.
+    pub timer: bool,
+    pub music: bool,
+    pub copied: bool,
+    pub copied_seconds: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -369,6 +408,8 @@ impl Default for General {
             name: String::new(),
             size: Size::Normal,
             replace_taskbar: true,
+            off_displays: vec![],
+            recorder: String::new(),
             win_key: true,
             alt_tab: true,
             media_keys: true,
@@ -388,11 +429,14 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             accent: String::new(),
+            glass_colour: String::new(),
+            colour_amount: 0.5,
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            music_bar: false,
         }
     }
 }
@@ -401,7 +445,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            arrange: Arrange::Spread,
+            order: vec![Apps, Ai, Pill, Disk, Memory, Cpu, Network, Status],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -437,7 +482,20 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            muted: vec![],
+            size: NoteSize::Normal,
+            timer: true,
+            music: true,
+            copied: true,
+            copied_seconds: 3,
+        }
     }
 }
 impl Default for Games {
@@ -498,6 +556,9 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
+        if t.get("bar").and_then(|b| b.as_table()).is_some_and(|b| b.contains_key("order") && !b.contains_key("arrange")) {
+            c.bar.spread();
+        }
         c.repair();
         c
     }
@@ -531,6 +592,29 @@ impl Config {
     pub fn on_every_screen(&self) -> bool {
         self.mac.on || self.bar.all_screens
     }
+    /// Is Smooth on this screen? Elsewhere the taskbar of Windows stays.
+    pub fn on_display(&self, name: &str, primary: bool) -> bool {
+        if self.on_every_screen() {
+            !self.general.off_displays.iter().any(|d| d == name)
+        } else {
+            primary
+        }
+    }
+    /// Switch one of the connected screens (name, main one) on or off. The last one stays on.
+    pub fn switch_display(&mut self, all: &[(String, bool)], name: &str) {
+        let mut off: Vec<String> = all.iter().filter(|d| !self.on_display(&d.0, d.1)).map(|d| d.0.clone()).collect();
+        if off.iter().any(|d| d == name) {
+            off.retain(|d| d != name);
+        } else if off.len() + 1 < all.len() {
+            off.push(name.into());
+        } else {
+            return;
+        }
+        // Not connected now, but remembered.
+        off.extend(self.general.off_displays.iter().filter(|d| !all.iter().any(|a| a.0 == **d)).cloned());
+        self.general.off_displays = off;
+        self.bar.all_screens = true;
+    }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
@@ -545,7 +629,7 @@ impl Config {
         let within = |v: f32, a: f32, b: f32, or: f32| if v.is_finite() { v.clamp(a, b) } else { or };
         self.mac.dock_size = within(self.mac.dock_size, Mac::DOCK_MIN, Mac::DOCK_MAX, 48.0).round();
         self.mac.dock_zoom = within(self.mac.dock_zoom, 1.0, Mac::ZOOM_MAX, 1.5);
-        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
+        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, usize::MAX), (Island::Apps, 0)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
@@ -555,7 +639,12 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
-        self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        self.look.colour_amount = within(self.look.colour_amount, 0.0, 1.0, 0.5);
+        if !matches!(self.look.glass_colour.as_str(), "" | "accent" | "none") && Color::parse(&self.look.glass_colour).is_none() {
+            self.look.glass_colour.clear();
+        }
+        self.alerts.seconds = self.alerts.seconds.clamp(1, 60);
+        self.alerts.copied_seconds = self.alerts.copied_seconds.clamp(1, 10);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
     pub fn load(path: &Path) -> Config {
@@ -586,6 +675,46 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_can_be_left_to_windows() {
+        let all = [("A".to_string(), true), ("B".to_string(), false)];
+        let on = |c: &Config| all.iter().map(|d| c.on_display(&d.0, d.1)).collect::<Vec<_>>();
+        let mut c = Config::default();
+        c.general.off_displays = vec!["Unplugged".into()];
+        assert_eq!(on(&c), [true, true]);
+        c.switch_display(&all, "A");
+        assert_eq!(on(&c), [false, true]);
+        c.switch_display(&all, "B");
+        assert_eq!(on(&c), [false, true], "the last one stays");
+        c.mac.on = true;
+        assert_eq!(on(&c), [false, true], "the same in Mac mode");
+        c.switch_display(&all, "A");
+        assert_eq!(on(&c), [true, true]);
+        assert_eq!(c.general.off_displays, ["Unplugged"]);
+        // From the setting of older versions: only the main one.
+        let mut c = Config::parse("[bar]\nall_screens = false\n");
+        assert_eq!(on(&c), [true, false]);
+        c.switch_display(&all, "B");
+        assert_eq!(on(&c), [true, true]);
+    }
+
+    #[test]
+    fn an_older_order_goes_to_the_sides_once() {
+        use Island::*;
+        let mut c = Config::parse("[bar]\norder = [\"disk\", \"memory\", \"cpu\", \"tray\", \"status\", \"pill\", \"apps\", \"ai\"]");
+        assert_eq!(c.bar.order, [Apps, Ai, Pill, Disk, Memory, Cpu, Network, Tray, Status]);
+        // What is moved afterwards stays where it was put.
+        c.bar.order.swap(0, 8);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn colours_of_the_glass() {
+        let of = |v: &str| Config::parse(&format!("[look]\nglass_colour = \"{v}\"\ncolour_amount = 7.0\n")).look;
+        assert_eq!((of("none").glass_colour.as_str(), of("#0a84ff").glass_colour.as_str(), of("purple").glass_colour.as_str()), ("none", "#0a84ff", ""));
+        assert_eq!(of("").colour_amount, 1.0);
+    }
+
+    #[test]
     fn round_trip() {
         let mut c = Config::default();
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
@@ -600,7 +729,7 @@ mod tests {
 
     #[test]
     fn tray_pins_keep_their_order_and_their_place_on_the_bar() {
-        let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");
+        let mut c = Config::parse("[bar]\narrange = \"together\"\norder = [\"status\", \"pill\", \"apps\"]");
         assert!(c.bar.tray_pins.is_empty() && !c.bar.order.contains(&Island::Tray));
         c.bar.toggle_tray_pin("app:chat:1");
         c.bar.toggle_tray_pin("guid:2222");
@@ -663,7 +792,7 @@ mod tests {
     #[test]
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 1));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
 }

@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, NoteSize};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -73,7 +73,7 @@ pub fn dock_extras(st: &State) -> f32 {
 const DIVIDER: f32 = 14.0;
 /// In Mac mode the pill comes out only to tell something, the way notifications do there.
 pub fn speaks(st: &State) -> bool {
-    matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume)
+    matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Copied | Pill::Timer | Pill::Volume)
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
@@ -89,13 +89,23 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 }
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
-        Pill::Toast => 62.0,
+        Pill::Toast => match st.cfg.alerts.size {
+            NoteSize::Compact => PILL_H,
+            NoteSize::Normal => 62.0,
+            NoteSize::Large => 84.0,
+        },
         _ => PILL_H,
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
+    // The pill glows in the colours of the music.
+    if let (Island::Pill, Pill::Media, true, Some(col)) = (i, st.pill(), st.cfg.look.album_colour, st.cover.as_ref().and_then(|c| c.2)) {
+        let playing = st.track.as_ref().is_some_and(|t| t.playing);
+        let k = if playing { 1.0 } else { 0.4 };
+        ui.p.fill_gradient(ui.p.area(), h / 2.0, &[(0.0, col.alpha(0.40 * k)), (1.0, col.alpha(0.16 * k))], true);
+    }
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
@@ -155,6 +165,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
+            Pill::Copied => (format!("Copied: {}", st.copied.as_ref()?.0), Act::Open(What::Clips)),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
@@ -888,9 +899,13 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
-            f.gap(16.0);
+            let size = st.cfg.alerts.size;
+            f.gap(if size == NoteSize::Compact { 10.0 } else { 16.0 });
             f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
+                _ if !n.aumid.is_empty() || n.face.is_some() => {
+                    let s = if size == NoteSize::Compact { 28.0 } else { 34.0 };
+                    ui.sender(n, r.center(s, s))
+                }
                 Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
                 None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
                 None => ui.p.icon(g::BELL, r, 20.0, c.dim),
@@ -899,8 +914,21 @@ fn pill(f: &mut Flow, st: &State) {
             let body = n.body.replace('\n', " · ");
             let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+                let (title, body) = (if n.title.is_empty() { &n.app } else { &n.title }, if body.is_empty() { &n.app } else { &body });
+                match size {
+                    NoteSize::Compact => {
+                        ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                        ui.text(body, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                    }
+                    NoteSize::Normal => {
+                        ui.text(title, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
+                        ui.text(body, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+                    }
+                    NoteSize::Large => {
+                        ui.text(title, rect(r.x, 13.0, r.w, 20.0), 14.0, 600, c.text);
+                        ui.para(body, rect(r.x, 34.0, r.w, 36.0), 12.5, c.dim);
+                    }
+                }
             });
             f.gap(8.0);
             f.add(30.0, |ui, r| {
@@ -939,6 +967,20 @@ fn pill(f: &mut Flow, st: &State) {
             f.text(&spaced(&k.digits), 16.0, 600, c.text);
             f.gap(10.0);
             f.icon(if k.copied { g::CHECK } else { g::COPY }, 14.0, if k.copied { c.good } else { c.dim });
+            f.gap(18.0);
+        }
+        Pill::Copied => {
+            let Some((text, _)) = &st.copied else { return };
+            f.gap(15.0);
+            f.add(22.0, |ui, r| ui.p.icon(g::COPY, r, 15.0, c.accent));
+            f.gap(10.0);
+            let w = f.sh.measure(text, 12.5, 400, None).0.clamp(60.0, 240.0).ceil() + 2.0;
+            f.add(w, |ui, r| {
+                ui.text("Copied", rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(text, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+            });
+            f.gap(12.0);
+            f.icon(g::CHECK, 13.0, c.good);
             f.gap(18.0);
         }
         Pill::Volume => {

@@ -6,7 +6,7 @@ use crate::util::data_dir;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -84,10 +84,18 @@ pub fn run_dialog() -> bool {
 fn data(h: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, ..Default::default() }
 }
-fn set_state(state: u32) {
+fn state() -> u32 {
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) as u32 }
+}
+fn set_state(wanted: u32) {
+    // Setting what is set already makes Explorer lay out and show its taskbars once more. We would hide them,
+    // hear that they are back, set it again: a taskbar that blinks for ever.
+    if state() == wanted {
+        return;
+    }
     if let Some(h) = explorer_bars().first() {
         let mut d = data(*h);
-        d.lParam = LPARAM(state as isize);
+        d.lParam = LPARAM(wanted as isize);
         unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
     }
 }
@@ -129,16 +137,97 @@ static RETURNED: AtomicBool = AtomicBool::new(false);
 pub fn hidden() -> bool {
     note().exists()
 }
-pub fn hide() {
-    ask(|| {
-        let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
-        if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
+/// The monitors whose taskbar is hidden. `None`: all of them.
+static ONLY: Mutex<Option<Vec<isize>>> = Mutex::new(None);
+
+fn only() -> Option<Vec<isize>> {
+    ONLY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+/// The monitor a taskbar belongs to. One that hides itself lies mostly outside of it, maybe on the next one.
+fn monitor_of(h: HWND) -> isize {
+    unsafe {
+        let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut name = [0; 32];
+        let n = GetClassNameW(h, &mut name) as usize;
+        if String::from_utf16_lossy(&name[..n]) == "Shell_TrayWnd" {
+            return main.0 as isize;
+        }
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        let edge = MonitorFromPoint(POINT { x: (r.left + r.right) / 2, y: r.top + 1 }, MONITOR_DEFAULTTONEAREST);
+        if edge != main {
+            return edge.0 as isize;
+        }
+        MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize
+    }
+}
+fn ours(h: HWND, only: &Option<Vec<isize>>) -> bool {
+    only.as_ref().is_none_or(|v| v.contains(&monitor_of(h)))
+}
+
+/// Says on a taskbar that we made it transparent: 1 if it only can be since then, 2 if it could be before.
+const VEIL: PCWSTR = w!("SmoothVeil");
+
+/// Explorer shows its taskbars whenever it likes: a window wants attention, a screen changes, the pointer touches the
+/// edge. A transparent one can be shown as often as Explorer wants without anybody seeing it.
+fn veil(h: HWND, on: bool) {
+    unsafe {
+        let mark = GetPropW(h, VEIL).0 as usize;
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let layered = WS_EX_LAYERED.0 as isize;
+        if on {
+            let mut alpha = 255;
+            if mark != 0 && style & layered != 0 && GetLayeredWindowAttributes(h, None, Some(&mut alpha), None).is_ok() && alpha == 0 {
+                return;
+            }
+            if mark == 0 && SetPropW(h, VEIL, Some(HANDLE(if style & layered == 0 { 1usize } else { 2 } as _))).is_err() {
+                // Without the mark nobody would know to undo it.
+                return;
+            }
+            if style & layered == 0 {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, style | layered);
+            }
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+        } else if mark != 0 {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            if mark == 1 {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, style & !layered);
+            }
+            let _ = RemovePropW(h, VEIL);
+            let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
+    }
+}
+
+/// How Explorer should keep its taskbars. Hiding themselves is a setting for all of them at once, so it is
+/// left alone when one of them stays.
+fn wanted() -> u32 {
+    match only() {
+        None => ABS_AUTOHIDE,
+        Some(_) => std::fs::read_to_string(note()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(ABS_ALWAYSONTOP),
+    }
+}
+
+/// Hide the taskbars of these monitors, or all of them. Those of other monitors come back.
+pub fn hide(on: Option<Vec<isize>>) {
+    ask(move || {
+        let now = (!hidden()).then(state);
+        if now.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
             return;
         }
+        *ONLY.lock().unwrap_or_else(|e| e.into_inner()) = on.clone();
         RETURNED.store(false, SeqCst);
         // Out of sight first: that needs no answer.
         cover();
-        set_state(ABS_AUTOHIDE);
+        set_state(wanted());
+        for h in explorer_bars().into_iter().filter(|h| !ours(*h, &on)) {
+            veil(h, false);
+            unsafe {
+                if !IsWindowVisible(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_SHOWNA);
+                }
+            }
+        }
         cover();
     });
 }
@@ -147,7 +236,8 @@ pub fn cover() {
     if RETURNED.load(SeqCst) || !hidden() {
         return;
     }
-    for h in explorer_bars() {
+    let only = only();
+    for h in explorer_bars().into_iter().filter(|h| ours(*h, &only)) {
         unsafe {
             if IsWindowVisible(h).as_bool() {
                 // Not waiting: if Explorer hangs, the bar must not hang with it.
@@ -155,13 +245,21 @@ pub fn cover() {
             }
         }
     }
+    ask(|| {
+        let only = self::only();
+        for h in explorer_bars().into_iter().filter(|h| ours(*h, &only)) {
+            if !RETURNED.load(SeqCst) && hidden() {
+                veil(h, true);
+            }
+        }
+    });
 }
 /// After Explorer restarted: its new taskbar knows nothing of the old one.
 pub fn cover_again() {
     cover();
     ask(|| {
         if !RETURNED.load(SeqCst) && hidden() {
-            set_state(ABS_AUTOHIDE);
+            set_state(wanted());
             cover();
         }
     });
@@ -175,8 +273,15 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
-    let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
+    let Ok(t) = std::fs::read_to_string(note()) else {
+        // Transparent ones are ours to give back even if the note got lost.
+        for h in bars.into_iter().filter(|h| !unsafe { GetPropW(*h, VEIL) }.is_invalid()) {
+            veil(h, false);
+            let _ = unsafe { ShowWindowAsync(h, SW_SHOWNA) };
+        }
+        return;
+    };
     if bars.is_empty() {
         // Explorer is not running; it will start with a visible taskbar and the note stays for later.
         return;
@@ -184,6 +289,7 @@ pub fn restore() {
     RETURNED.store(true, SeqCst);
     let show = || {
         for h in &bars {
+            veil(*h, false);
             unsafe {
                 let _ = ShowWindowAsync(*h, SW_SHOWNA);
             }
@@ -213,7 +319,7 @@ pub fn settle() {
             ok && inside * 2 > (r.right - r.left) * (r.bottom - r.top) && !PtInRect(&r, p).as_bool()
         })
     };
-    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32;
+    let state = state();
     if state & ABS_AUTOHIDE != 0 && !hidden() && stuck() {
         set_state(ABS_ALWAYSONTOP);
         set_state(state);

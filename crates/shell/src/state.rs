@@ -132,6 +132,11 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    /// Colours of one's own, as `#rrggbb`.
+    Accent,
+    GlassColour,
+    /// Name of the app that records the screen.
+    Recorder,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -144,6 +149,10 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    Colour,
+    /// How long the pill shows a notification, and what was copied.
+    NoteTime,
+    CopiedTime,
     IconSize,
     DockSize,
     DockZoom,
@@ -251,6 +260,8 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Start recording the screen, with the program chosen for it.
+    Record,
     Quit,
     RestartExplorer,
 }
@@ -359,6 +370,7 @@ pub enum Pill {
     Toast,
     Shot,
     Code,
+    Copied,
     Timer,
     Media,
     /// When it starts, and its title.
@@ -400,6 +412,8 @@ pub struct State {
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
+    /// All that are connected, also those left to Windows.
+    pub displays: Vec<os::util::Monitor>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
@@ -412,6 +426,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    /// The beginning of what was just copied, and until when to say so.
+    pub copied: Option<(String, Instant)>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -490,6 +506,7 @@ impl State {
             net: Default::default(),
             battery: None,
             screens: vec![],
+            displays: vec![],
             mode: None,
             plans: vec![],
             in_use: Default::default(),
@@ -500,6 +517,7 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            copied: None,
             code: None,
             shot: None,
             volume_until: None,
@@ -625,19 +643,54 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
-        } else if self.timer.is_some() {
+        } else if self.copied.as_ref().is_some_and(|c| c.1 > now) {
+            Pill::Copied
+        } else if self.timer.is_some() && self.cfg.alerts.timer {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.cfg.alerts.music && self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.track.is_some() {
+        } else if self.cfg.alerts.music && self.track.is_some() {
             Pill::Media
         } else {
             Pill::Idle
         }
+    }
+    /// The installed apps that are known to record the screen, and the chosen one.
+    pub fn recorders(&self) -> Vec<&os::apps::App> {
+        const KNOWN: [&str; 17] = [
+            "obs studio",
+            "bandicam",
+            "sharex",
+            "camtasia",
+            "snagit",
+            "screen recorder",
+            "screenrec",
+            "loom",
+            "action!",
+            "fraps",
+            "flashback",
+            "icecream",
+            "movavi screen",
+            "screentogif",
+            "game bar",
+            "snipping tool",
+            "nvidia app",
+        ];
+        let mut v: Vec<_> = self
+            .apps
+            .iter()
+            .filter(|a| {
+                let name = a.name.to_lowercase();
+                let helper = name.contains("uninstall") || name.contains("help");
+                a.id == self.cfg.general.recorder || !helper && KNOWN.iter().any(|k| name.contains(k))
+            })
+            .collect();
+        v.dedup_by(|a, b| a.name == b.name);
+        v
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {

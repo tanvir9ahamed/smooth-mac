@@ -549,6 +549,9 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
+            Slide::NoteTime => self.set(|c| c.alerts.seconds = 1 + (29.0 * v).round() as u32),
+            Slide::CopiedTime => self.set(|c| c.alerts.copied_seconds = 1 + (9.0 * v).round() as u32),
+            Slide::Colour => self.set(|c| c.look.colour_amount = v),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::DockSize => self.set(|c| c.mac.dock_size = (smooth_core::config::Mac::DOCK_MIN + (smooth_core::config::Mac::DOCK_MAX - smooth_core::config::Mac::DOCK_MIN) * v).round()),
             Slide::DockZoom => self.set(|c| c.mac.dock_zoom = 1.0 + (smooth_core::config::Mac::ZOOM_MAX - 1.0) * v),
