@@ -1,0 +1,23 @@
+name: probe
+on:
+  push:
+    branches: [probe2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: probe2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: probe-
+      - run: cargo build --release --locked -p smooth-shell
+      - shell: powershell
+        run: ./.github/probe.ps1
