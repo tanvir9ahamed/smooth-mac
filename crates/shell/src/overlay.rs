@@ -251,11 +251,9 @@ impl Overlay {
         Ok(o)
     }
     fn shadow(st: &State) -> f32 {
-        if st.pal.dark {
-            1.0
-        } else {
-            0.55
-        }
+        // The menu bar would darken everything that begins below it.
+        let mac = if st.cfg.mac.on { 0.5 } else { 1.0 };
+        mac * if st.pal.dark { 1.0 } else { 0.55 }
     }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {

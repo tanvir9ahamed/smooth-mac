@@ -50,7 +50,8 @@ impl GlassStyle {
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
+        // Clear glass lets light through.
+        let px = shadow_pixels(n, reach, corner, if liquid { strength * 0.55 } else { strength });
         let layer = gfx.layer()?;
         layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
         layer.stretch()?;
@@ -284,7 +285,8 @@ impl Glass {
         if let Some(b) = bent {
             self.lens.SetBrush(b)?;
             self.lens.SetSize(self.rim.Size()?)?;
-            self.lens.SetScale(Vector3 { X: 0.86, Y: 0.55, Z: 1.0 })?;
+            // Larger, never smaller: near the edge of the screen a smaller one would leave part of the glass bare.
+            self.lens.SetScale(Vector3 { X: 1.18, Y: 1.7, Z: 1.0 })?;
             self.lens.StartAnimation(h!("CenterPoint"), &expr(h!("Vector3(g.px - g.w * g.ax + g.w / 2, g.py - g.h * g.ay + g.h / 2, 0)"))?)?;
             self.backdrop.SetClip(&self.inner)?;
         } else {
